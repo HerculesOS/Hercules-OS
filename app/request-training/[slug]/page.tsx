@@ -97,36 +97,30 @@ export default function PublicTrainingRequestPage() {
 
     setSubmitting(true)
 
-    const requestTypeLabel =
-      requestType === 'public'
-        ? 'Public/open course enquiry'
-        : 'Private/in-house course enquiry'
+    const response = await fetch('/api/public-training-requests', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        slug,
+        company_name: companyName,
+        contact_name: contactName,
+        email,
+        phone,
+        course_name: courseName,
+        preferred_date: preferredDate || null,
+        learner_count: parsedLearnerCount.value,
+        location,
+        notes,
+        request_type: requestType,
+      }),
+    }).catch(() => Response.json({ error: 'Connection lost. Please try again.' }, { status: 503 }))
 
-    const finalNotes = [
-      `Request type: ${requestTypeLabel}`,
-      notes ? `Notes: ${notes}` : '',
-    ]
-      .filter(Boolean)
-      .join('\n\n')
-
-    const { error } = await supabase.from('training_requests').insert({
-      organisation_id: organisation.id,
-      company_name: companyName,
-      contact_name: contactName,
-      email,
-      phone,
-      course_name: courseName,
-      preferred_date: preferredDate || null,
-      learner_count: parsedLearnerCount.value,
-      location,
-      notes: finalNotes,
-      status: 'new',
-    })
+    const result = await response.json()
 
     setSubmitting(false)
 
-    if (error) {
-      alert(error.message)
+    if (!response.ok) {
+      alert(result.error || 'Could not save your enquiry.')
       return
     }
 

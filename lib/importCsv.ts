@@ -572,7 +572,8 @@ const buildBookingImportSessions = (
     .filter(Boolean)
 
   if (explicitSessionDates.length > 0) {
-    return Array.from(new Set(explicitSessionDates)).map((sessionDate, index) => ({
+    const firstDate = normalizeDateValue(getValue(row, bookingAliases.date))
+    return Array.from(new Set([firstDate, ...explicitSessionDates].filter(Boolean))).sort().map((sessionDate, index) => ({
       session_date: sessionDate,
       start_time: startTime,
       end_time: endTime,
@@ -648,9 +649,23 @@ const parseCsvLine = (line: string) => {
 }
 
 export const parseCsv = (csvText: string) => {
-  const lines = csvText
-    .replace(/^\uFEFF/, '')
-    .split(/\r?\n/)
+  const lines: string[] = []
+  let record = ''
+  let quoted = false
+  const source = csvText.replace(/^\uFEFF/, '')
+  for (let index = 0; index < source.length; index++) {
+    const character = source[index]
+    if (character === '"') {
+      if (quoted && source[index + 1] === '"') { record += '""'; index++; continue }
+      quoted = !quoted
+    }
+    if ((character === '\n' || character === '\r') && !quoted) {
+      lines.push(record); record = ''
+      if (character === '\r' && source[index + 1] === '\n') index++
+    } else record += character
+  }
+  if (quoted) throw new Error('CSV contains an unclosed quoted field. Re-export the file and try again.')
+  lines.push(record)
 
   const headerLineIndex = lines.findIndex((line) => line.trim().length > 0)
 
@@ -1028,73 +1043,20 @@ const getBookingDuplicateKey = (
   ].join('|')
 
 const findMatchingDelegateForBookingImport = (
-  delegateData: {
-    full_name: string
-    first_name: string
-    last_name: string
-    email: string
-  },
+  delegateData: { full_name: string; first_name: string; last_name: string; email: string },
   clientId: string | null,
   existingDelegates: ExistingDelegateForImport[]
 ) => {
-  const normalizedEmail = normalizeMatch(delegateData.email)
-  const normalizedFullName = normalizeMatch(delegateData.full_name)
-  const emailMatches = normalizedEmail
-    ? existingDelegates.filter((delegate) => normalizeMatch(delegate.email) === normalizedEmail)
-    : []
-
-  if (emailMatches.length === 1) {
-    const emailMatchName = normalizeMatch(emailMatches[0].full_name)
-
-    if (!emailMatchName || emailMatchName === normalizedFullName) {
-      return { delegate: emailMatches[0], ambiguous: false }
-    }
-
+  const samePerson = existingDelegates.filter((delegate) =>
+    normalizeMatch(delegate.full_name) === normalizeMatch(delegateData.full_name) &&
+    (delegate.client_id || null) === clientId
+  )
+  if (samePerson.length === 1) return { delegate: samePerson[0], ambiguous: false }
+  if (samePerson.length > 1) {
+    const sameEmail = delegateData.email ? samePerson.filter((delegate) => normalizeMatch(delegate.email) === normalizeMatch(delegateData.email)) : []
+    if (sameEmail.length === 1) return { delegate: sameEmail[0], ambiguous: false }
     return { delegate: null, ambiguous: true }
   }
-
-  if (emailMatches.length > 1) {
-    const sameNameEmailMatches = emailMatches.filter(
-      (delegate) => normalizeMatch(delegate.full_name) === normalizedFullName
-    )
-
-    if (sameNameEmailMatches.length === 1) {
-      return { delegate: sameNameEmailMatches[0], ambiguous: false }
-    }
-
-    return { delegate: null, ambiguous: true }
-  }
-
-  if (clientId && normalizedFullName) {
-    const nameClientMatches = existingDelegates.filter(
-      (delegate) =>
-        delegate.client_id === clientId &&
-        normalizeMatch(delegate.full_name) === normalizedFullName
-    )
-
-    if (nameClientMatches.length === 1) {
-      return { delegate: nameClientMatches[0], ambiguous: false }
-    }
-
-    if (nameClientMatches.length > 1) {
-      return { delegate: null, ambiguous: true }
-    }
-  }
-
-  if (normalizedFullName) {
-    const nameMatches = existingDelegates.filter(
-      (delegate) => normalizeMatch(delegate.full_name) === normalizedFullName
-    )
-
-    if (nameMatches.length === 1) {
-      return { delegate: nameMatches[0], ambiguous: false }
-    }
-
-    if (nameMatches.length > 1) {
-      return { delegate: null, ambiguous: true }
-    }
-  }
-
   return { delegate: null, ambiguous: false }
 }
 
@@ -1261,6 +1223,9 @@ export const buildBookingImportPreview = (
 
     if (!data.course_name) errors.push('course_name is required')
     if (!firstSessionDate) errors.push('first session date is required')
+    if (bookingSessionDateAliases.some((aliases) => getValue(row, aliases) && !normalizeDateValue(getValue(row, aliases)))) {
+      errors.push('A course session date is invalid; correct it before importing')
+    }
     if (data.booking_contact_email && !isValidEmail(data.booking_contact_email)) {
       errors.push('Booking contact email is not valid')
     }

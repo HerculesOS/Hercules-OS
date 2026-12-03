@@ -25,6 +25,8 @@ export default function CertificateTemplatesPage() {
   const [signatureTitle, setSignatureTitle] = useState('')
   const [validityYears, setValidityYears] = useState('3')
   const [isDefault, setIsDefault] = useState(false)
+  const [pdfDesign, setPdfDesign] = useState('generic')
+  const [qualificationText, setQualificationText] = useState('')
 
   const [editingId, setEditingId] = useState('')
   const [savingEdit, setSavingEdit] = useState(false)
@@ -38,6 +40,8 @@ export default function CertificateTemplatesPage() {
   const [editSignatureTitle, setEditSignatureTitle] = useState('')
   const [editValidityYears, setEditValidityYears] = useState('3')
   const [editIsDefault, setEditIsDefault] = useState(false)
+  const [editPdfDesign, setEditPdfDesign] = useState('generic')
+  const [editQualificationText, setEditQualificationText] = useState('')
 
   const inputClass =
     'border border-slate-200 bg-white px-3 py-2 rounded-md text-sm outline-none focus:border-slate-400 focus:ring-2 focus:ring-slate-100'
@@ -126,6 +130,7 @@ export default function CertificateTemplatesPage() {
   }
 
   const createTemplate = async () => {
+    if (pdfDesign === 'whiteleaf-v1' && !qualificationText.trim()) { alert('Enter and confirm the approved qualification wording.'); return }
     if (!name || !certificateTitle || !certificateBody) {
       alert('Template name, title and body are required')
       return
@@ -155,6 +160,8 @@ export default function CertificateTemplatesPage() {
       signature_name: signatureName,
       signature_title: signatureTitle,
       validity_years: years,
+      pdf_design: pdfDesign,
+      qualification_text: qualificationText.trim() || null,
       is_default: isDefault,
     })
 
@@ -164,6 +171,7 @@ export default function CertificateTemplatesPage() {
     }
 
     resetCreateForm()
+    setPdfDesign('generic'); setQualificationText('')
     load()
   }
 
@@ -178,6 +186,8 @@ export default function CertificateTemplatesPage() {
     setEditSignatureTitle(template.signature_title || '')
     setEditValidityYears(String(template.validity_years ?? 3))
     setEditIsDefault(Boolean(template.is_default))
+    setEditPdfDesign(template.pdf_design || 'generic')
+    setEditQualificationText(template.qualification_text || '')
   }
 
   const cancelEditing = () => {
@@ -194,6 +204,7 @@ export default function CertificateTemplatesPage() {
   }
 
   const saveTemplate = async (templateId: string) => {
+    if (editPdfDesign === 'whiteleaf-v1' && !editQualificationText.trim()) { alert('Enter and confirm the approved qualification wording.'); return }
     if (!editName || !editCertificateTitle || !editCertificateBody) {
       alert('Template name, title and body are required')
       return
@@ -227,6 +238,8 @@ export default function CertificateTemplatesPage() {
         signature_name: editSignatureName,
         signature_title: editSignatureTitle,
         validity_years: years,
+        pdf_design: editPdfDesign,
+        qualification_text: editQualificationText.trim() || null,
         is_default: editIsDefault,
         updated_at: new Date().toISOString(),
       })
@@ -377,6 +390,16 @@ export default function CertificateTemplatesPage() {
               value={name}
               onChange={(e) => setName(e.target.value)}
             />
+
+            <label className="grid gap-1 text-xs text-slate-600">PDF design
+              <select className={inputClass} value={pdfDesign} onChange={(event) => { setPdfDesign(event.target.value); if (event.target.value === 'whiteleaf-v1') setValidityYears('0') }}>
+                <option value="generic">Generic certificate</option><option value="whiteleaf-v1">Whiteleaf supplied artwork</option>
+              </select>
+            </label>
+            {pdfDesign === 'whiteleaf-v1' && <label className="grid gap-1 text-xs text-slate-600">Approved qualification wording
+              <textarea className={inputClass} rows={3} value={qualificationText} onChange={(event) => setQualificationText(event.target.value)} />
+              <span>Validity 0 leaves expiry for manual entry. Confirm wording and dates before issuing.</span>
+            </label>}
 
             <SearchableSelect
               options={courseTemplateOptions}
@@ -589,6 +612,15 @@ export default function CertificateTemplatesPage() {
                           value={editName}
                           onChange={(e) => setEditName(e.target.value)}
                         />
+
+                        <label className="grid gap-1 text-xs text-slate-600">PDF design
+                          <select className={inputClass} value={editPdfDesign} onChange={(event) => { setEditPdfDesign(event.target.value); if (event.target.value === 'whiteleaf-v1') setEditValidityYears('0') }}>
+                            <option value="generic">Generic certificate</option><option value="whiteleaf-v1">Whiteleaf supplied artwork</option>
+                          </select>
+                        </label>
+                        {editPdfDesign === 'whiteleaf-v1' && <label className="grid gap-1 text-xs text-slate-600">Approved qualification wording
+                          <textarea className={inputClass} rows={3} value={editQualificationText} onChange={(event) => setEditQualificationText(event.target.value)} />
+                        </label>}
 
                         <SearchableSelect
                           options={courseTemplateOptions}

@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { supabase } from '@/lib/supabaseClient'
 import { getOrCreateAccount } from '@/lib/account'
@@ -56,6 +56,9 @@ export default function CalendarPage() {
   const [bookingContactPhone, setBookingContactPhone] = useState('')
   const [autoFilledBookingContact, setAutoFilledBookingContact] = useState(false)
   const [price, setPrice] = useState('')
+  const [reservedPlaceCount,setReservedPlaceCount]=useState('0')
+  const [creatingBooking,setCreatingBooking]=useState(false)
+  const createLock=useRef(false)
   const [notes, setNotes] = useState('')
 
   const today = new Date()
@@ -88,16 +91,6 @@ export default function CalendarPage() {
       .eq('id', profile.organisation_id)
       .single()
 
-    const clientsData = await fetchPaginatedImportRecords<any>(
-      async (from, to) =>
-        await supabase
-          .from('clients')
-          .select('*')
-          .eq('organisation_id', profile.organisation_id)
-          .order('company', { ascending: true })
-          .range(from, to)
-    )
-
     const { data: trainersData } = await supabase
       .from('trainers')
       .select('*')
@@ -124,17 +117,25 @@ export default function CalendarPage() {
       monthEndDate.getDate()
     )
 
-    const { data: bookingsData } = await supabase
+    const bookingsData = await fetchPaginatedImportRecords<any>(async (from, to) => await supabase
       .from('bookings')
-      .select('*, booking_sessions(*)')
+      .select('*, booking_sessions:booking_sessions!wl_link_booking_sessions_booking_id_23a82d3c(*)')
       .eq('organisation_id', profile.organisation_id)
       .lte('date', monthEnd)
-      .or(`end_date.gte.${monthStart},end_date.is.null`)
+      .or(`end_date.gte.${monthStart},and(end_date.is.null,date.gte.${monthStart})`)
       .order('date', { ascending: true })
-      .limit(500)
+      .order('id', { ascending: true })
+      .range(from, to))
 
     setOrganisation(organisationData || null)
-    setClients(clientsData || [])
+    const clientIds = [...new Set(bookingsData.map((booking) => booking.client_id).filter(Boolean))]
+    const monthClients: any[] = []
+    for (let index = 0; index < clientIds.length; index += 100) {
+      const { data, error } = await supabase.from('clients').select('*').eq('organisation_id', profile.organisation_id).in('id', clientIds.slice(index, index + 100))
+      if (error) throw error
+      monthClients.push(...(data || []))
+    }
+    setClients((current) => [...current.filter((client) => !clientIds.includes(client.id)), ...monthClients])
     setTrainers(trainersData || [])
     setCourseTemplates(courseTemplatesData || [])
     setCertificateTemplates(certificateTemplatesData || [])
@@ -264,7 +265,7 @@ export default function CalendarPage() {
     setEndTime(legacyFields.end_time || '')
   }
 
-  const setClientAndMaybeLocation = (selectedClientId: string) => {
+  const setClientAndMaybeLocation = (selectedClientId: string, loadedClient?: any) => {
     const previousAutoFill = autoFilledLocation
 
     if (!selectedClientId) {
@@ -287,7 +288,7 @@ export default function CalendarPage() {
 
     setClientId(selectedClientId)
 
-    const selectedClient = clients.find((client) => client.id === selectedClientId)
+    const selectedClient = loadedClient || clients.find((client) => client.id === selectedClientId)
     const selectedAddress = selectedClient?.address || ''
 
     if (
@@ -357,6 +358,7 @@ export default function CalendarPage() {
     setBookingContactPhone('')
     setAutoFilledBookingContact(false)
     setPrice('')
+    setReservedPlaceCount('0')
     setNotes('')
   }
 
@@ -416,6 +418,7 @@ export default function CalendarPage() {
   }
 
   const createBooking = async () => {
+    if (createLock.current) return
     const normalizedSessions = normalizeBookingSessions({
       booking_sessions: courseSessions,
     })
@@ -443,6 +446,10 @@ export default function CalendarPage() {
       return
     }
 
+    const placeCount=Number(reservedPlaceCount)
+    if (!Number.isInteger(placeCount) || placeCount<0 || placeCount>500) { alert('Choose 0-500 reserved places');return }
+    createLock.current=true;setCreatingBooking(true)
+    try {
     const { data: userData } = await supabase.auth.getUser()
 
     const selectedClient = clients.find((client) => client.id === clientId)
@@ -459,6 +466,7 @@ export default function CalendarPage() {
           ? 'Public course'
           : selectedClient?.name || null,
       course_name: courseName,
+      course_template_id: courseTemplateId || null,
       date: legacyFields.date,
       end_date: legacyFields.end_date || legacyFields.date,
       start_time: legacyFields.start_time,
@@ -490,8 +498,15 @@ export default function CalendarPage() {
       return
     }
 
+    if (placeCount>0) {
+      const result=await supabase.rpc('reserve_booking_places',{p_booking_id:bookingData.id,p_count:placeCount,p_request_id:crypto.randomUUID(),p_client_id:clientId||null,
+        p_booker_name:courseDeliveryType==='private'?bookingContactName||null:null,p_booker_email:courseDeliveryType==='private'?bookingContactEmail||null:null,p_booker_phone:courseDeliveryType==='private'?bookingContactPhone||null:null})
+      if(result.error) alert('Booking created, but reserved places could not be confirmed. Open the booking and review its places before adding any more.')
+    }
+    setReservedPlaceCount('0')
     closeCreateForm()
     load()
+    } finally { createLock.current=false;setCreatingBooking(false) }
   }
 
   const previousMonth = () => {
@@ -1050,6 +1065,8 @@ export default function CalendarPage() {
                 </select>
 
                 <ClientPicker
+                  organisationId={organisationId}
+                  onClientLoaded={(client) => setClients((current) => [...current.filter((item) => item.id !== client.id), client])}
                   clients={clients}
                   value={clientId}
                   onChange={setClientAndMaybeLocation}
@@ -1195,9 +1212,11 @@ export default function CalendarPage() {
                   </div>
                 )}
 
+                <label className="text-xs text-slate-500">Reserved places (awaiting delegate details)<input className={`${inputClass} w-full`} type="number" min="0" max="500" value={reservedPlaceCount} onChange={(event)=>setReservedPlaceCount(event.target.value)} disabled={creatingBooking}/></label>
                 <button
                   className={buttonPrimary}
                   onClick={createBooking}
+                  disabled={creatingBooking}
                 >
                   Create booking
                 </button>

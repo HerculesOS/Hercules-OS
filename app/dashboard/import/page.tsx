@@ -1,9 +1,10 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { supabase } from '@/lib/supabaseClient'
 import { getOrCreateAccount } from '@/lib/account'
+import AdministrateImport from './AdministrateImport'
 import {
   buildBookingDelegateInsertRecord,
   buildBookingImportPreview,
@@ -26,6 +27,7 @@ import {
   resolveImportedBookingClientId,
   resolveImportedBookingDelegateId,
   splitIntoBatches,
+  parseCsv,
   type BookingImportData,
   type ClientImportData,
   type DelegateImportData,
@@ -60,6 +62,19 @@ const normalizeMatch = (value?: string | null) =>
   (value || '').trim().toLowerCase().replace(/\s+/g, ' ')
 
 export default function ImportPage() {
+  const [view, setView] = useState<'individual' | 'administrate'>('individual')
+  const [busy, setBusy] = useState(false)
+  return <div className="space-y-6">
+    <nav aria-label="Import workflow" className="flex flex-wrap gap-2">
+      <button className={`rounded-md border px-4 py-2 text-sm ${view === 'individual' ? 'bg-slate-700 text-white' : 'bg-white text-slate-600'}`} disabled={busy} onClick={() => setView('individual')}>Individual CSV imports</button>
+      <button className={`rounded-md border px-4 py-2 text-sm ${view === 'administrate' ? 'bg-slate-700 text-white' : 'bg-white text-slate-600'}`} disabled={busy} onClick={() => setView('administrate')}>Administrate migration</button>
+    </nav>
+    {busy && <p className="text-sm text-slate-600">Keep this page open while the import is running.</p>}
+    {view === 'administrate' ? <AdministrateImport onBusyChange={setBusy} /> : <StandardImportTools onBusyChange={setBusy} />}
+  </div>
+}
+
+function StandardImportTools({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
   const [mode, setMode] = useState<ImportMode>('clients')
   const [organisationId, setOrganisationId] = useState('')
   const [userId, setUserId] = useState<string | null>(null)
@@ -76,6 +91,8 @@ export default function ImportPage() {
   const [createMissingDelegates, setCreateMissingDelegates] = useState(false)
   const [defaultBookingType, setDefaultBookingType] = useState<'private' | 'public'>('private')
   const [importing, setImporting] = useState(false)
+  const importLock = useRef(false)
+  useEffect(() => { onBusyChange(importing) }, [importing, onBusyChange])
   const [importProgress, setImportProgress] = useState('')
   const [result, setResult] = useState<ImportResult | null>(null)
 
@@ -95,6 +112,7 @@ export default function ImportPage() {
     'px-5 py-4 border-b border-slate-100'
 
   const load = async () => {
+    setLoading(true)
     const profile = await getOrCreateAccount()
     const { data: userData } = await supabase.auth.getUser()
 
@@ -112,7 +130,7 @@ export default function ImportPage() {
             .range(from, to)
       )
 
-      const delegatesData = await fetchPaginatedImportRecords<ExistingDelegateForImport>(
+      const delegatesData = mode === 'clients' ? [] : await fetchPaginatedImportRecords<ExistingDelegateForImport>(
         async (from, to) =>
           await supabase
             .from('delegates')
@@ -122,16 +140,16 @@ export default function ImportPage() {
             .range(from, to)
       )
 
-      const bookingsData = await fetchPaginatedImportRecords<ExistingBookingForImport>(
+      const bookingsData = mode !== 'bookings' ? [] : await fetchPaginatedImportRecords<ExistingBookingForImport>(
         async (from, to) =>
           await supabase
             .from('bookings')
-            .select('id, course_name, course_delivery_type, client_id, client_name, location, date, end_date, start_time, end_time, booking_sessions(session_date, start_time, end_time, sort_order)')
+            .select('id, course_name, course_delivery_type, client_id, client_name, location, date, end_date, start_time, end_time, booking_sessions:booking_sessions!wl_link_booking_sessions_booking_id_23a82d3c(session_date, start_time, end_time, sort_order)')
             .eq('organisation_id', profile.organisation_id)
             .range(from, to)
       )
 
-      const bookingDelegateLinksData = await fetchPaginatedImportRecords<ExistingBookingDelegateLinkForImport>(
+      const bookingDelegateLinksData = mode !== 'bookings' ? [] : await fetchPaginatedImportRecords<ExistingBookingDelegateLinkForImport>(
         async (from, to) =>
           await supabase
             .from('booking_delegates')
@@ -140,7 +158,7 @@ export default function ImportPage() {
             .range(from, to)
       )
 
-      const trainersData = await fetchPaginatedImportRecords<ExistingTrainerForImport>(
+      const trainersData = mode !== 'bookings' ? [] : await fetchPaginatedImportRecords<ExistingTrainerForImport>(
         async (from, to) =>
           await supabase
             .from('trainers')
@@ -150,7 +168,7 @@ export default function ImportPage() {
             .range(from, to)
       )
 
-      const courseTemplatesData = await fetchPaginatedImportRecords<ExistingCourseTemplateForImport>(
+      const courseTemplatesData = mode !== 'bookings' ? [] : await fetchPaginatedImportRecords<ExistingCourseTemplateForImport>(
         async (from, to) =>
           await supabase
             .from('course_templates')
@@ -177,7 +195,7 @@ export default function ImportPage() {
 
   useEffect(() => {
     load()
-  }, [])
+  }, [mode])
 
   const preview = useMemo(() => {
     if (!csvText.trim()) return null
@@ -260,8 +278,15 @@ export default function ImportPage() {
 
     if (!file) return
 
-    setFileName(file.name)
-    setCsvText(await file.text())
+    try {
+      const text = await file.text()
+      parseCsv(text)
+      setFileName(file.name)
+      setCsvText(text)
+    } catch {
+      setCsvText('')
+      alert('CSV could not be read. Check quoted fields and upload a UTF-8 CSV file.')
+    }
   }
 
   const importClients = async (clientPreview: ImportPreview<ClientImportData>) => {
@@ -599,7 +624,7 @@ export default function ImportPage() {
   }
 
   const confirmImport = async () => {
-    if (!preview || !organisationId) return
+    if (!preview || !organisationId || importLock.current) return
 
     const importLabel =
       mode === 'clients'
@@ -614,6 +639,7 @@ export default function ImportPage() {
 
     if (!confirmed) return
 
+    importLock.current = true
     setImporting(true)
     setImportProgress('Preparing import...')
 
@@ -670,6 +696,7 @@ export default function ImportPage() {
       })
       alert(error.message || 'Import failed')
     } finally {
+      importLock.current = false
       setImporting(false)
       setImportProgress('')
     }

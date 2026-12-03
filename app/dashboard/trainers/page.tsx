@@ -339,7 +339,7 @@ export default function TrainersPage() {
                               </h3>
 
                               <span className="border border-emerald-100 bg-emerald-50 text-emerald-700 px-2.5 py-1 rounded-md text-xs font-medium">
-                                Active
+                                {trainer.catalogue_status === 'inactive' ? 'Inactive' : trainer.catalogue_status === 'active' ? 'Active' : 'Status not supplied'}
                               </span>
 
                               {trainer.email ? (

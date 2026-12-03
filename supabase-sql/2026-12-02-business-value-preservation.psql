@@ -1,0 +1,42 @@
+-- READ ONLY. psql-specific (\gexec), NOT a migration or SQL Editor script.
+-- Owner-run before/after under a write freeze; save output outside Git.
+-- Fingerprints compare selected original values, not newly added metadata.
+-- No names, emails, password hashes or other row contents are returned.
+-- Expected output: exactly 16 relation rows, including empty tables.
+-- MD5 is a comparison fingerprint, NOT encryption or a security signature.
+\set ON_ERROR_STOP on
+\pset format csv
+\pset tuples_only on
+begin transaction isolation level repeatable read read only;
+set local timezone = 'UTC';
+set local datestyle = 'ISO, YMD';
+set local extra_float_digits = 3;
+with original_fields(schema_name, table_name, column_names) as (values
+ ('public','organisations','id,name,email,phone,address,invoice_payment_details,timezone,date_format,time_format,public_slug,public_request_slug,auto_expire_certificates,send_certificate_expiry_reminders,certificate_expiry_reminder_days'),
+ ('public','profiles','id,organisation_id,full_name,role'),
+ ('public','clients','id,organisation_id,user_id,company,name,email,phone,address,notes'),
+ ('public','delegates','id,organisation_id,client_id,booking_id,full_name,email,phone,notes'),
+ ('public','trainers','id,organisation_id,user_id,name,email,phone,notes'),
+ ('public','course_templates','id,organisation_id,name,code,default_price,default_duration,certificate_validity_years,duration_days,default_start_time,default_end_time,notes'),
+ ('public','bookings','id,organisation_id,user_id,client_id,trainer_id,certificate_template_id,joining_instruction_template_id,course_name,course_delivery_type,client_name,location,date,end_date,start_time,end_time,booking_contact_name,booking_contact_email,booking_contact_phone,price,notes,status,created_at,joining_instruction_subject,joining_instruction_body,joining_instructions_sent_at'),
+ ('public','booking_sessions','id,organisation_id,booking_id,session_date,start_time,end_time,sort_order'),
+ ('public','booking_delegates','id,organisation_id,booking_id,delegate_id,invoice_id,unit_price,invoice_line_description,attendance_status,result_status,attendance_notes,register_marked_at'),
+ ('public','invoices','id,organisation_id,user_id,booking_id,client_id,delegate_id,invoice_target_type,recipient_name,recipient_email,client_name,invoice_number,amount,vat_rate,vat_amount,total_amount,due_date,po_number,status,sent_at,paid_at,created_at'),
+ ('public','certificates','id,organisation_id,user_id,booking_id,delegate_id,client_id,certificate_template_id,learner_name,course_name,certificate_number,verification_id,issue_date,expiry_date,status,certificate_emailed_at,expiry_reminder_sent_at,certificate_title,certificate_body,certificate_footer,signature_name,signature_title,created_at'),
+ ('public','certificate_templates','id,organisation_id,course_template_id,name,validity_years,certificate_title,certificate_body,footer_text,signature_name,signature_title,is_default'),
+ ('public','email_templates','id,organisation_id,template_key,subject,body'),
+ ('public','joining_instruction_templates','id,organisation_id,user_id,name,subject,body,is_default,archived_at,created_at,updated_at'),
+ ('public','training_requests','id,organisation_id,company_name,contact_name,email,phone,course_name,course_delivery_type,request_type,preferred_date,learner_count,location,notes,status,booking_id,client_id,created_at'),
+ ('auth','users','id,email,phone,encrypted_password,raw_app_meta_data,raw_user_meta_data,created_at,updated_at,email_confirmed_at,phone_confirmed_at,banned_until,deleted_at')
+)
+select format($query$
+ select %L as relation, count(*) as rows,
+   md5(coalesce(string_agg(md5((
+     select jsonb_object_agg(f.key, to_jsonb(t)->f.key)
+     from unnest(string_to_array(%L, ',')) as f(key)
+   )::text), '' order by t.id), '')) as original_business_fingerprint
+ from %I.%I t;
+$query$, schema_name||'.'||table_name, column_names, schema_name, table_name)
+from original_fields order by schema_name, table_name
+\gexec
+commit;

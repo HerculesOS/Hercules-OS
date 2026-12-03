@@ -7,11 +7,6 @@ type EmailTemplateFallback = {
 
 type TemplateValues = Record<string, string | number | null | undefined>
 
-const supabaseAdmin = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!
-)
-
 export const escapeHtml = (value: string | number | null | undefined) => {
   return String(value ?? '')
     .replaceAll('&', '&amp;')
@@ -54,12 +49,17 @@ export const getEmailTemplate = async (
     return fallback
   }
 
-  const { data: template } = await supabaseAdmin
+  const supabaseAdmin = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  })
+  const { data: template, error } = await supabaseAdmin
     .from('email_templates')
     .select('subject, body')
     .eq('organisation_id', organisationId)
     .eq('template_key', templateKey)
     .maybeSingle()
+
+  if (error) throw new Error('Email templates could not be loaded safely')
 
   return {
     subject: template?.subject || fallback.subject,

@@ -11,6 +11,16 @@ export default function LoginPage() {
   const [password, setPassword] = useState('')
   const [loading, setLoading] = useState(false)
 
+  const recoverPassword = async () => {
+    if (!email.trim()) { alert('Enter your email address first.'); return }
+    setLoading(true)
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+      redirectTo: `${window.location.origin}/reset-password`,
+    })
+    setLoading(false)
+    alert(error ? 'Recovery is unavailable. Please try again or contact the administrator.' : 'If this address has an account, a password reset link will arrive shortly.')
+  }
+
   const handleSignUp = async () => {
     if (!email || !password) {
       alert('Please enter your email and password')
@@ -22,6 +32,7 @@ export default function LoginPage() {
     const { error } = await supabase.auth.signUp({
       email,
       password,
+      options: { emailRedirectTo: `${window.location.origin}/login` },
     })
 
     setLoading(false)
@@ -175,6 +186,9 @@ export default function LoginPage() {
               </button>
             </div>
 
+            <button type="button" className="mt-4 text-sm text-slate-600 underline" onClick={recoverPassword} disabled={loading}>
+              Forgot password?
+            </button>
             <div className="mt-6 bg-gray-50 border rounded-2xl p-4 text-sm text-gray-600">
               New users may need to confirm their email before logging in.
             </div>

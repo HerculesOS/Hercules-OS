@@ -86,8 +86,8 @@ export const getPublicDelegateInvoiceSummary = (
       (total, delegate) => total + toNumber(delegate.unit_price),
       0
     ),
-    hasMixedClients: clientIds.size > 1,
-    hasClientRecipient: clientIds.size === 1,
+    hasMixedClients: clientIds.size > 1 || (clientIds.size>0 && readyToInvoice.some((delegate)=>!delegate.client_id)),
+    hasClientRecipient: clientIds.size === 1 && readyToInvoice.every((delegate)=>!!delegate.client_id),
     clientId: Array.from(clientIds)[0] || null,
   }
 }

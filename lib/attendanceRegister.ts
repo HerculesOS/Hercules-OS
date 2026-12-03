@@ -3,6 +3,8 @@ export type ResultStatus = 'not_assessed' | 'passed' | 'failed'
 export type RegisterStatus = 'not_started' | 'in_progress' | 'complete'
 
 export type RegisterRow = {
+  is_unnamed?: boolean
+  delegate_id?: string | null
   attendance_status?: AttendanceStatus | null
   result_status?: ResultStatus | null
 }
@@ -59,6 +61,7 @@ export const normalizeRegisterRow = <T extends RegisterRow>(row: T): T & {
 }
 
 export const isCertificateEligible = (row: RegisterRow) => {
+  if (row.is_unnamed || row.delegate_id === null) return false
   const normalized = normalizeRegisterRow(row)
 
   return (

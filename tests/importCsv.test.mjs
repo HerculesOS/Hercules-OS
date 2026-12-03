@@ -604,6 +604,12 @@ describe('CSV import helpers', () => {
     assert.deepEqual(sessionRecords.map((session) => session.sort_order), [1, 2, 3])
   })
 
+  it('keeps the first date when additional days exist and rejects invalid extra dates', () => {
+    const make = (extra) => buildBookingImportPreview(`Course,Client,Date,Session 2 Date\nEmergency First Aid,Blackleaf Training,2026-09-01,${extra}\n`,existingBookingClients,[],[],[],existingCourseTemplates,[],bookingImportOptions)
+    assert.deepEqual(make('2026-09-08').rows[0].data.sessions.map((row) => row.session_date),['2026-09-01','2026-09-08'])
+    assert.ok(make('invalid-date').rows[0].errors.some((error) => error.includes('session date is invalid')))
+  })
+
   it('creates consecutive booking sessions from start and end dates', () => {
     const preview = buildBookingImportPreview(
       'Course,Client,Start Date,End Date\nEmergency First Aid,Blackleaf Training,2026-09-01,2026-09-03\n',
@@ -795,7 +801,7 @@ describe('CSV import helpers', () => {
 
     assert.equal(preview.importableRows, 1)
     assert.equal(preview.rows[0].data.delegate.matchedDelegateId, null)
-    assert.match(preview.rows[0].warnings.join(' '), /Ambiguous delegate match/)
+    assert.match(preview.rows[0].warnings.join(' '), /Delegate not found/)
   })
 
   it('creates missing delegates only when enabled', () => {
