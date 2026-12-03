@@ -127,7 +127,7 @@ export default function Dashboard() {
       countRows('email_templates', profile.organisation_id),
       supabase
         .from('bookings')
-        .select('id, organisation_id, client_id, trainer_id, course_name, course_delivery_type, client_name, date, end_date, start_time, end_time, status, created_at, booking_sessions(id, booking_id, session_date, start_time, end_time, sort_order)')
+        .select('id, organisation_id, client_id, trainer_id, course_name, course_delivery_type, client_name, date, end_date, start_time, end_time, status, created_at, booking_sessions:booking_sessions!wl_link_booking_sessions_booking_id_23a82d3c(id, booking_id, session_date, start_time, end_time, sort_order)')
         .eq('organisation_id', profile.organisation_id)
         .gte('date', todayString)
         .lte('date', weekEndString)
@@ -135,7 +135,7 @@ export default function Dashboard() {
         .limit(100),
       supabase
         .from('bookings')
-        .select('id, organisation_id, client_id, trainer_id, course_name, course_delivery_type, client_name, date, end_date, start_time, end_time, status, created_at, booking_sessions(id, booking_id, session_date, start_time, end_time, sort_order)')
+        .select('id, organisation_id, client_id, trainer_id, course_name, course_delivery_type, client_name, date, end_date, start_time, end_time, status, created_at, booking_sessions:booking_sessions!wl_link_booking_sessions_booking_id_23a82d3c(id, booking_id, session_date, start_time, end_time, sort_order)')
         .eq('organisation_id', profile.organisation_id)
         .lte('date', todayString)
         .gte('end_date', todayString)
@@ -143,7 +143,7 @@ export default function Dashboard() {
         .limit(100),
       supabase
         .from('bookings')
-        .select('id, organisation_id, client_id, trainer_id, course_name, course_delivery_type, client_name, date, end_date, start_time, end_time, status, created_at, booking_sessions(id, booking_id, session_date, start_time, end_time, sort_order)')
+        .select('id, organisation_id, client_id, trainer_id, course_name, course_delivery_type, client_name, date, end_date, start_time, end_time, status, created_at, booking_sessions:booking_sessions!wl_link_booking_sessions_booking_id_23a82d3c(id, booking_id, session_date, start_time, end_time, sort_order)')
         .eq('organisation_id', profile.organisation_id)
         .lte('date', monthEndString)
         .or(`end_date.gte.${monthStartString},end_date.is.null`)

@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { supabase } from '@/lib/supabaseClient'
+import { authenticatedFetch } from '@/lib/authenticatedFetch'
 import { getOrCreateAccount } from '@/lib/account'
 import { formatAppDate } from '@/lib/formatters'
 import { createCertificateVerificationId } from '@/lib/certificateVerification'
@@ -360,17 +361,7 @@ export default function RenewalsPage() {
     return data?.verification_id || verificationId
   }
 
-  const markReminderSent = async (certificateId: string) => {
-    const sentAt = new Date().toISOString()
-
-    const { error } = await supabase
-      .from('certificates')
-      .update({ expiry_reminder_sent_at: sentAt })
-      .eq('id', certificateId)
-      .eq('organisation_id', profile.organisation_id)
-
-    if (error) throw new Error(error.message)
-
+  const markReminderSent = (certificateId: string, sentAt: string) => {
     setCertificates((previous) =>
       previous.map((certificate) =>
         certificate.id === certificateId
@@ -407,38 +398,20 @@ export default function RenewalsPage() {
       verificationUrl = ''
     }
 
-    const response = await fetch('/api/send-expiry-reminder', {
+    const response = await authenticatedFetch('/api/send-expiry-reminder', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        to: opportunity.delegate.email,
-        learnerName:
-          opportunity.certificate.learner_name ||
-          opportunity.delegate.full_name,
-        courseName: opportunity.certificate.course_name,
-        expiryDate: getFormattedDate(opportunity.certificate.expiry_date),
-        certificateNumber: opportunity.certificate.certificate_number,
-        verificationUrl,
-        businessName: organisation?.name || 'Hercules OS',
-        businessEmail: organisation?.email || '',
-        businessPhone: organisation?.phone || '',
-        organisationId: profile.organisation_id,
-      }),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ certificateId: opportunity.certificate.id }),
     })
 
     if (!response.ok) {
       return { sent: 0, skippedMissingEmail: 0, skippedAlreadySent: 0, failed: 1 }
     }
 
-    try {
-      await markReminderSent(opportunity.certificate.id)
-    } catch {
-      return { sent: 0, skippedMissingEmail: 0, skippedAlreadySent: 0, failed: 1 }
-    }
-
-    return { sent: 1, skippedMissingEmail: 0, skippedAlreadySent: 0, failed: 0 }
+    const result = await response.json()
+    const summary = result.summary || {}
+    if (summary.sentAt) markReminderSent(opportunity.certificate.id, summary.sentAt)
+    return { sent: summary.sent || 0, skippedMissingEmail: summary.skippedMissingEmail || 0, skippedAlreadySent: summary.skippedAlreadySent || 0, failed: summary.failed || 0 }
   }
 
   const sendSingleReminder = async (opportunity: any) => {

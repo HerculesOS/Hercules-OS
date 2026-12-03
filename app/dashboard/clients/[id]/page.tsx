@@ -228,7 +228,7 @@ export default function ClientDetailPage() {
 
     const { data: bookingsData, count: bookingsTotal } = await supabase
       .from('bookings')
-      .select('*, booking_sessions(*)', { count: 'exact' })
+      .select('*, booking_sessions:booking_sessions!wl_link_booking_sessions_booking_id_23a82d3c(*)', { count: 'exact' })
       .eq('client_id', clientId)
       .eq('organisation_id', currentProfile.organisation_id)
       .order('date', { ascending: false })

@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { supabase } from '@/lib/supabaseClient'
 import { useParams } from 'next/navigation'
+import { getComputedCertificateStatus } from '@/lib/certificateStatus'
 
 export default function VerifyCertificatePage() {
   const params = useParams()
@@ -62,10 +63,9 @@ export default function VerifyCertificatePage() {
     )
   }
 
-  const isRevoked = certificate.status === 'revoked'
-  const isExpired =
-    certificate.expiry_date &&
-    new Date(certificate.expiry_date) < new Date()
+  const computedStatus = getComputedCertificateStatus(certificate)
+  const isRevoked = computedStatus === 'revoked'
+  const isExpired = computedStatus === 'expired'
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-gray-100 p-6">
@@ -134,7 +134,7 @@ export default function VerifyCertificatePage() {
             </p>
 
             <p className="font-medium capitalize">
-              {certificate.status}
+              {computedStatus}
             </p>
           </div>
 

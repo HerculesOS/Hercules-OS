@@ -150,7 +150,7 @@ export default function TrainerDetailPage() {
 
     let upcomingQuery = supabase
       .from('bookings')
-      .select('*, booking_sessions(*)', { count: 'exact' })
+      .select('*, booking_sessions:booking_sessions!wl_link_booking_sessions_booking_id_23a82d3c(*)', { count: 'exact' })
       .eq('trainer_id', trainerId)
       .eq('organisation_id', profile.organisation_id)
       .order('date', { ascending: true })
@@ -160,7 +160,7 @@ export default function TrainerDetailPage() {
 
     let recentQuery = supabase
       .from('bookings')
-      .select('*, booking_sessions(*)', { count: 'exact' })
+      .select('*, booking_sessions:booking_sessions!wl_link_booking_sessions_booking_id_23a82d3c(*)', { count: 'exact' })
       .eq('trainer_id', trainerId)
       .eq('organisation_id', profile.organisation_id)
       .order('date', { ascending: false })

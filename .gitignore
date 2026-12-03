@@ -39,3 +39,20 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Confidential local migration handover and generated QA/reconciliation outputs
+/WHITELEAF_GO_LIVE.md
+/WHITELEAF_BACKUP_REHEARSAL.md
+/WHITELEAF_PRODUCTION_ROLLOUT.md
+/ADMINISTRATE_EXPORT_REQUIREMENTS.md
+/migration-analysis.local.json
+/tmp/
+/output/
+
+# Private source artwork and local migration-analysis utilities, not release inputs
+/public/certificate-backgrounds/whiteleaf.png
+/scripts/optimiseCertificateArtwork.mjs
+/scripts/previewAdministrateReports.mjs
+/scripts/previewAdministrateSevenReports.mjs
+/scripts/reconcileAdministrateV3.mjs
+/PHASE1-ROLLOUT.md

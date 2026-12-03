@@ -1,8 +1,10 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { supabase } from '@/lib/supabaseClient'
+import { authenticatedFetch } from '@/lib/authenticatedFetch'
+import { sendBookingEmail } from '@/lib/bookingEmailRequest'
 import { getOrCreateAccount } from '@/lib/account'
 import { formatAppDate, formatAppTimeRange } from '@/lib/formatters'
 import { parseOptionalNonNegativeNumber } from '@/lib/numberValidation'
@@ -77,6 +79,9 @@ export default function BookingsPage() {
   const [bookingContactPhone, setBookingContactPhone] = useState('')
   const [autoFilledBookingContact, setAutoFilledBookingContact] = useState(false)
   const [price, setPrice] = useState('')
+  const [reservedPlaceCount,setReservedPlaceCount]=useState('0')
+  const [creatingBooking,setCreatingBooking]=useState(false)
+  const createLock=useRef(false)
   const [notes, setNotes] = useState('')
 
   const [recipientEmails, setRecipientEmails] = useState<Record<string, string>>({})
@@ -223,16 +228,6 @@ export default function BookingsPage() {
       .eq('id', profile.organisation_id)
       .single()
 
-    const clientsData = await fetchPaginatedImportRecords<any>(
-      async (from, to) =>
-        await supabase
-          .from('clients')
-          .select('*')
-          .eq('organisation_id', profile.organisation_id)
-          .order('company', { ascending: true })
-          .range(from, to)
-    )
-
     const { data: trainersData } = await supabase
       .from('trainers')
       .select('*')
@@ -258,7 +253,7 @@ export default function BookingsPage() {
     const to = from + BOOKINGS_PAGE_SIZE - 1
     let bookingQuery = supabase
       .from('bookings')
-      .select('*, booking_sessions(*)', { count: 'exact' })
+      .select('*, booking_sessions:booking_sessions!wl_link_booking_sessions_booking_id_23a82d3c(*)', { count: 'exact' })
       .eq('organisation_id', profile.organisation_id)
       .range(from, to)
 
@@ -307,7 +302,11 @@ export default function BookingsPage() {
     )
 
     setOrganisation(organisationData || null)
-    setClients(clientsData || [])
+    const clientIds = [...new Set((bookingsData || []).map((booking: any) => booking.client_id).filter(Boolean))]
+    const { data: pageClients } = clientIds.length
+      ? await supabase.from('clients').select('*').eq('organisation_id', profile.organisation_id).in('id', clientIds)
+      : { data: [] }
+    setClients((current) => [...current.filter((client) => !clientIds.includes(client.id)), ...(pageClients || [])])
     setTrainers(trainersData || [])
     setCourseTemplates(courseTemplatesData || [])
     setCertificateTemplates(certificateTemplatesData || [])
@@ -499,7 +498,7 @@ export default function BookingsPage() {
     setEditEndTime(legacyFields.end_time || '')
   }
 
-  const setClientAndMaybeLocation = (selectedClientId: string) => {
+  const setClientAndMaybeLocation = (selectedClientId: string, loadedClient?: any) => {
     const previousAutoFill = autoFilledLocation
 
     if (!selectedClientId) {
@@ -522,7 +521,7 @@ export default function BookingsPage() {
 
     setClientId(selectedClientId)
 
-    const selectedClient = clients.find((client) => client.id === selectedClientId)
+    const selectedClient = loadedClient || clients.find((client) => client.id === selectedClientId)
     const selectedAddress = selectedClient?.address || ''
 
     if (
@@ -550,7 +549,7 @@ export default function BookingsPage() {
     }
   }
 
-  const setEditClientAndMaybeLocation = (selectedClientId: string) => {
+  const setEditClientAndMaybeLocation = (selectedClientId: string, loadedClient?: any) => {
     const previousAutoFill = editAutoFilledLocation
 
     if (!selectedClientId) {
@@ -573,7 +572,7 @@ export default function BookingsPage() {
 
     setEditClientId(selectedClientId)
 
-    const selectedClient = clients.find((client) => client.id === selectedClientId)
+    const selectedClient = loadedClient || clients.find((client) => client.id === selectedClientId)
     const selectedAddress = selectedClient?.address || ''
 
     if (
@@ -736,6 +735,7 @@ export default function BookingsPage() {
   }
 
   const addBooking = async () => {
+    if (createLock.current) return
     const normalizedSessions = normalizeBookingSessions({
       booking_sessions: courseSessions,
     })
@@ -763,6 +763,10 @@ export default function BookingsPage() {
       return
     }
 
+    const placeCount=Number(reservedPlaceCount)
+    if (!Number.isInteger(placeCount) || placeCount<0 || placeCount>500) { alert('Choose 0-500 reserved places');return }
+    createLock.current=true;setCreatingBooking(true)
+    try {
     const { data: userData } = await supabase.auth.getUser()
 
     const selectedClient = clients.find((c) => c.id === clientId)
@@ -779,6 +783,7 @@ export default function BookingsPage() {
           ? 'Public course'
           : selectedClient?.name || null,
       course_name: courseName,
+      course_template_id: courseTemplateId || null,
       date: legacyFields.date,
       end_date: legacyFields.end_date || legacyFields.date,
       start_time: legacyFields.start_time,
@@ -810,6 +815,12 @@ export default function BookingsPage() {
       return
     }
 
+    if (placeCount>0) {
+      const result=await supabase.rpc('reserve_booking_places',{p_booking_id:bookingData.id,p_count:placeCount,p_request_id:crypto.randomUUID(),p_client_id:clientId||null,
+        p_booker_name:courseDeliveryType==='private'?bookingContactName||null:null,p_booker_email:courseDeliveryType==='private'?bookingContactEmail||null:null,p_booker_phone:courseDeliveryType==='private'?bookingContactPhone||null:null})
+      if(result.error) alert('Booking created, but reserved places could not be confirmed. Open the booking and review its places before adding any more.')
+    }
+    setReservedPlaceCount('0')
     setCourseDeliveryType('private')
     setClientId('')
     setTrainerId('')
@@ -832,6 +843,7 @@ export default function BookingsPage() {
 
     setCurrentPage(1)
     load(1, search)
+    } finally { createLock.current=false;setCreatingBooking(false) }
   }
 
   const startEditing = (booking: any) => {
@@ -839,7 +851,7 @@ export default function BookingsPage() {
     setEditCourseDeliveryType(booking.course_delivery_type || 'private')
     setEditClientId(booking.client_id || '')
     setEditTrainerId(booking.trainer_id || '')
-    setEditCourseTemplateId('')
+    setEditCourseTemplateId(booking.course_template_id || '')
     setEditCertificateTemplateId(booking.certificate_template_id || '')
     setEditCourseName(booking.course_name || '')
     setEditDate(booking.date || '')
@@ -924,6 +936,7 @@ export default function BookingsPage() {
             ? 'Public course'
             : selectedClient?.name || null,
         course_name: editCourseName,
+        course_template_id: editCourseTemplateId || null,
         date: legacyFields.date,
         end_date: legacyFields.end_date || legacyFields.date,
         start_time: legacyFields.start_time,
@@ -1038,16 +1051,7 @@ export default function BookingsPage() {
 
     setSendingId(booking.id)
 
-    const response = await fetch('/api/send-booking-confirmation', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        bookingId: booking.id,
-        organisationId,
-      }),
-    })
+    const response = await sendBookingEmail('confirmation', booking.id)
 
     const result = await response.json()
 
@@ -1065,7 +1069,7 @@ export default function BookingsPage() {
         `Booking confirmation sent to ${summary.sent || 0} delegate email address(es). Missing email: ${summary.skippedMissingEmail || 0}. Failed: ${summary.failed || 0}.`
       )
     } else {
-      alert('Booking confirmation sent to the booking contact.')
+      alert(summary.skippedAlreadySent && !summary.sent ? 'Already sent; no duplicate confirmation was sent.' : 'Booking confirmation sent to the booking contact.')
     }
 
     setRecipientEmails((previous) => ({
@@ -1076,35 +1080,9 @@ export default function BookingsPage() {
 
   const sendBookingReminder = async (booking: any) => {
     const trainer = getTrainerForBooking(booking)
-    const recipientEmail = getRecipientEmailForBooking(booking)
-
-    if (!recipientEmail) {
-      alert('Enter a recipient email first')
-      return
-    }
-
     setRemindingId(booking.id)
 
-    const response = await fetch('/api/send-booking-reminder', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        to: recipientEmail,
-        clientName: booking.client_name || getBookingClientDisplay(booking),
-        courseName: booking.course_name,
-        date: getFormattedCourseDays(booking),
-        startTime: getFormattedTimeRange(booking.start_time, null),
-        endTime: booking.end_time ? getFormattedTimeRange(booking.end_time, null) : '',
-        location: booking.location,
-        trainerName: trainer?.name || '',
-        businessName: organisation?.name || 'Hercules OS',
-        businessEmail: organisation?.email || '',
-        businessPhone: organisation?.phone || '',
-        organisationId,
-      }),
-    })
+    const response = await sendBookingEmail('reminder', booking.id)
 
     const result = await response.json()
 
@@ -1115,7 +1093,7 @@ export default function BookingsPage() {
       return
     }
 
-    alert('Booking reminder sent')
+    alert(result.summary?.skippedAlreadySent && !result.summary?.sent ? 'Already sent; no duplicate reminder was sent.' : 'Booking reminder sent')
 
     setRecipientEmails((previous) => ({
       ...previous,
@@ -1343,6 +1321,8 @@ export default function BookingsPage() {
             </select>
 
             <ClientPicker
+              organisationId={organisationId}
+              onClientLoaded={(client) => setClients((current) => [...current.filter((item) => item.id !== client.id), client])}
               clients={clients}
               value={clientId}
               onChange={setClientAndMaybeLocation}
@@ -1473,6 +1453,8 @@ export default function BookingsPage() {
               onChange={(e) => setNotes(e.target.value)}
             />
 
+            <label className="text-xs text-slate-500">Reserved places (awaiting delegate details)<input className={`${inputClass} w-full`} type="number" min="0" max="500" value={reservedPlaceCount} onChange={(event)=>setReservedPlaceCount(event.target.value)} disabled={creatingBooking}/></label>
+
             {courseDeliveryType === 'public' && (
               <div className="bg-purple-50 border border-purple-100 rounded-md p-3 text-xs text-purple-700">
                 Public courses can have delegates from multiple clients. The main client can be left blank.
@@ -1488,6 +1470,7 @@ export default function BookingsPage() {
             <button
               className={buttonPrimary}
               onClick={addBooking}
+              disabled={creatingBooking}
             >
               Create booking
             </button>
@@ -1622,7 +1605,7 @@ export default function BookingsPage() {
                         <div>
                           <p className="text-slate-400">Price</p>
                           <p className="font-medium text-slate-800 mt-1">
-                            £{Number(booking.price || 0).toFixed(2)}
+                            {booking.price == null ? 'Price requires review' : `£${Number(booking.price).toFixed(2)}`}
                           </p>
                         </div>
                       </div>
@@ -1654,24 +1637,14 @@ export default function BookingsPage() {
                       <div className="mt-4 border-t border-slate-100 pt-4">
                         <input
                           className={`${inputClass} w-full`}
-                          placeholder={
-                            savedClientEmail ||
-                            (bookingDeliveryType === 'public'
-                              ? 'Reminder recipient email for public course'
-                              : 'Reminder recipient email')
-                          }
-                          value={recipientEmails[booking.id] || ''}
-                          onChange={(e) =>
-                            setRecipientEmails((previous) => ({
-                              ...previous,
-                              [booking.id]: e.target.value,
-                            }))
-                          }
+                          aria-label="Saved reminder recipients"
+                          value={bookingDeliveryType === 'public' ? 'Attached delegates with a saved email address' : booking.booking_contact_email || 'No booking contact email saved'}
+                          readOnly
                         />
 
                         {savedClientEmail && (
                           <p className="text-xs text-slate-500 mt-2">
-                            Leave blank to send reminders to saved email: {savedClientEmail}
+                            Private reminders use the booking contact; public reminders use attached delegates.
                           </p>
                         )}
 
@@ -1822,6 +1795,8 @@ export default function BookingsPage() {
 
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                         <ClientPicker
+                          organisationId={organisationId}
+                          onClientLoaded={(client) => setClients((current) => [...current.filter((item) => item.id !== client.id), client])}
                           clients={clients}
                           value={editClientId}
                           onChange={setEditClientAndMaybeLocation}

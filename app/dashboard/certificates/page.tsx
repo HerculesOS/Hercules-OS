@@ -5,6 +5,8 @@ import Link from 'next/link'
 import jsPDF from 'jspdf'
 import QRCode from 'qrcode'
 import { supabase } from '@/lib/supabaseClient'
+import { downloadCertificate } from '@/lib/downloadCertificate'
+import { authenticatedFetch } from '@/lib/authenticatedFetch'
 import { getOrCreateAccount } from '@/lib/account'
 import { formatAppDate } from '@/lib/formatters'
 import { createCertificateVerificationId } from '@/lib/certificateVerification'
@@ -493,25 +495,12 @@ export default function CertificatesPage() {
 
     const verificationUrl = `${window.location.origin}/verify/${verificationId}`
 
-    const response = await fetch('/api/send-certificate-email', {
+    const force = Boolean(certificate.certificate_emailed_at)
+    if (force && !confirm('This certificate has already been sent. Send another copy to the delegate?')) return
+    const response = await authenticatedFetch('/api/send-certificate-email', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        to: delegate.email,
-        learnerName: certificate.learner_name,
-        courseName: certificate.course_name,
-        issueDate: getFormattedDate(certificate.issue_date),
-        expiryDate: getFormattedDate(certificate.expiry_date),
-        certificateNumber: certificate.certificate_number,
-        verificationUrl,
-        businessName: organisation?.name || 'Hercules OS',
-        businessEmail: organisation?.email || '',
-        businessPhone: organisation?.phone || '',
-        organisationId: profile.organisation_id,
-        certificateId: certificate.id,
-      }),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ certificateId: certificate.id, force, requestId: crypto.randomUUID() }),
     })
 
     const result = await response.json()
@@ -521,7 +510,8 @@ export default function CertificatesPage() {
       return
     }
 
-    alert('Certificate email sent')
+    await load(currentPage, search)
+    alert(result.summary?.skippedAlreadySent ? 'Already sent. No duplicate email was sent.' : 'Certificate email sent')
   }
 
   const sendExpiryReminder = async (certificate: any) => {
@@ -541,23 +531,10 @@ export default function CertificatesPage() {
       verificationUrl = ''
     }
 
-    const response = await fetch('/api/send-expiry-reminder', {
+    const response = await authenticatedFetch('/api/send-expiry-reminder', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        to: delegate.email,
-        learnerName: certificate.learner_name || delegate.full_name,
-        courseName: certificate.course_name,
-        expiryDate: getFormattedDate(certificate.expiry_date),
-        certificateNumber: certificate.certificate_number,
-        verificationUrl,
-        businessName: organisation?.name || 'Hercules OS',
-        businessEmail: organisation?.email || '',
-        businessPhone: organisation?.phone || '',
-        organisationId: profile.organisation_id,
-      }),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ certificateId: certificate.id }),
     })
 
     const result = await response.json()
@@ -571,170 +548,12 @@ export default function CertificatesPage() {
   }
 
   const generateCertificatePDF = async (certificate: any) => {
-    const delegate = getDelegateForCertificate(certificate)
-    const client = getClientForCertificate(certificate)
-
-    const doc = new jsPDF({
-      orientation: 'landscape',
-      unit: 'mm',
-      format: 'a4',
-    })
-
-    const businessName = organisation?.name || 'Training Provider'
-    const businessEmail = organisation?.email || ''
-    const businessPhone = organisation?.phone || ''
-
-    const learnerName =
-      certificate.learner_name ||
-      delegate?.full_name ||
-      'Learner'
-
-    const courseName =
-      certificate.course_name ||
-      'Training Course'
-
-    const title =
-      certificate.certificate_title ||
-      'Certificate of Completion'
-
-    const body =
-      certificate.certificate_body ||
-      `This is to certify that ${learnerName} has successfully completed ${courseName}.`
-
-    const footer =
-      certificate.certificate_footer ||
-      'This certificate can be verified online using the certificate number.'
-
-    const signatureName =
-      certificate.signature_name ||
-      businessName
-
-    const signatureTitle =
-      certificate.signature_title ||
-      'Training Provider'
-
-    const issueDate = getFormattedDate(certificate.issue_date)
-    const expiryDate = getFormattedDate(certificate.expiry_date)
-    const certificateNumber = certificate.certificate_number || 'Not set'
-
-    let verificationId = ''
-
     try {
-      verificationId = await ensureCertificateVerificationId(certificate)
-    } catch (error: any) {
-      alert(error.message || 'Could not prepare certificate verification link')
-      return
+      const verificationId = await ensureCertificateVerificationId(certificate)
+      await downloadCertificate(certificate, organisation, `${window.location.origin}/verify/${verificationId}`)
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'Certificate PDF could not be created.')
     }
-
-    const verificationUrl = `${window.location.origin}/verify/${verificationId}`
-
-    let qrDataUrl = ''
-
-    try {
-      qrDataUrl = await QRCode.toDataURL(verificationUrl, {
-        margin: 1,
-        width: 240,
-      })
-    } catch {
-      qrDataUrl = ''
-    }
-
-    doc.setFillColor(248, 250, 252)
-    doc.rect(0, 0, 297, 210, 'F')
-
-    doc.setFillColor(255, 255, 255)
-    doc.roundedRect(15, 15, 267, 180, 4, 4, 'F')
-
-    doc.setDrawColor(17, 24, 39)
-    doc.setLineWidth(1.2)
-    doc.roundedRect(22, 22, 253, 166, 3, 3, 'D')
-
-    doc.setDrawColor(209, 213, 219)
-    doc.setLineWidth(0.4)
-    doc.roundedRect(28, 28, 241, 154, 2, 2, 'D')
-
-    doc.setTextColor(17, 24, 39)
-    doc.setFontSize(16)
-    doc.text(businessName, 148.5, 40, { align: 'center' })
-
-    doc.setFontSize(30)
-    doc.text(title, 148.5, 63, { align: 'center' })
-
-    doc.setDrawColor(17, 24, 39)
-    doc.setLineWidth(0.5)
-    doc.line(80, 72, 217, 72)
-
-    doc.setFontSize(13)
-    doc.setTextColor(75, 85, 99)
-    doc.text('Presented to', 148.5, 86, { align: 'center' })
-
-    doc.setFontSize(28)
-    doc.setTextColor(17, 24, 39)
-    doc.text(learnerName, 148.5, 103, { align: 'center' })
-
-    doc.setFontSize(12)
-    doc.setTextColor(75, 85, 99)
-
-    const bodyLines = doc.splitTextToSize(body, 190)
-    doc.text(bodyLines, 148.5, 119, { align: 'center' })
-
-    doc.setFontSize(10)
-    doc.setTextColor(55, 65, 81)
-
-    if (client?.company) {
-      doc.text(`Client: ${client.company}`, 45, 142)
-    }
-
-    doc.text(`Course: ${courseName}`, 45, 150)
-    doc.text(`Issue Date: ${issueDate}`, 45, 158)
-    doc.text(`Expiry Date: ${expiryDate}`, 45, 166)
-    doc.text(`Certificate No: ${certificateNumber}`, 45, 174)
-
-    if (qrDataUrl) {
-      doc.addImage(qrDataUrl, 'PNG', 132, 141, 34, 34)
-
-      doc.setFontSize(7)
-      doc.setTextColor(107, 114, 128)
-      doc.text('Scan to verify', 149, 179, { align: 'center' })
-    }
-
-    doc.setDrawColor(17, 24, 39)
-    doc.line(198, 153, 255, 153)
-
-    doc.setFontSize(12)
-    doc.setTextColor(17, 24, 39)
-    doc.text(signatureName, 226.5, 162, { align: 'center' })
-
-    doc.setFontSize(9)
-    doc.setTextColor(75, 85, 99)
-    doc.text(signatureTitle, 226.5, 169, { align: 'center' })
-
-    doc.setFontSize(8)
-    doc.setTextColor(107, 114, 128)
-
-    const footerLines = doc.splitTextToSize(footer, 210)
-    doc.text(footerLines, 148.5, 186, { align: 'center' })
-
-    if (businessEmail || businessPhone) {
-      doc.setFontSize(8)
-      doc.text(
-        `${businessEmail}${businessEmail && businessPhone ? ' · ' : ''}${businessPhone}`,
-        148.5,
-        194,
-        { align: 'center' }
-      )
-    }
-
-    doc.setFontSize(6)
-    doc.setTextColor(156, 163, 175)
-    doc.text(verificationUrl, 148.5, 201, { align: 'center' })
-
-    const safeName = learnerName
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/(^-|-$)/g, '')
-
-    doc.save(`${safeName || 'certificate'}-${certificateNumber}.pdf`)
   }
 
   const clearFilters = () => {

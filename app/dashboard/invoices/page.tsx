@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { supabase } from '@/lib/supabaseClient'
+import { authenticatedFetch } from '@/lib/authenticatedFetch'
 import { getOrCreateAccount } from '@/lib/account'
 import { formatAppDate } from '@/lib/formatters'
 import { getNextInvoiceNumber, isDuplicateInvoiceNumberError } from '@/lib/invoiceNumbers'
@@ -16,7 +17,11 @@ import {
 } from '@/lib/invoiceWorkflow'
 import { getPublicDelegateInvoiceLineItems, type InvoiceLineItem } from '@/lib/publicBookingPricing'
 import SearchableSelect from '../components/SearchableSelect'
-import jsPDF from 'jspdf'
+import { invoiceSnapshotPayload } from '@/lib/invoiceDocument'
+import { generateInvoicePdf } from '@/lib/invoicePdf'
+import { validEmail } from '@/lib/emailSecurity'
+import HistoricalInvoices from './HistoricalInvoices'
+import { bookingPlaceRows } from '@/lib/bookingPlaces'
 
 const INVOICES_PAGE_SIZE = 50
 
@@ -72,6 +77,7 @@ export default function InvoicesPage() {
   const [editVatRate, setEditVatRate] = useState('0')
   const [editDueDate, setEditDueDate] = useState('')
   const [editPoNumber, setEditPoNumber] = useState('')
+  const [editRecipientEmail, setEditRecipientEmail] = useState('')
 
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
@@ -167,6 +173,7 @@ export default function InvoicesPage() {
       new Set([
         selectedBooking?.client_id,
         ...loadedDelegates.map((delegate: any) => delegate.client_id),
+        ...links.map((link: any) => link.client_id),
       ].filter(Boolean))
     )
 
@@ -597,11 +604,7 @@ export default function InvoicesPage() {
   }
 
   const getBookingDelegates = (selectedBookingId: string) => {
-    const delegateIds = bookingDelegateLinks
-      .filter((link) => link.booking_id === selectedBookingId)
-      .map((link) => link.delegate_id)
-
-    return delegates.filter((delegate) => delegateIds.includes(delegate.id))
+    return bookingPlaceRows(bookingDelegateLinks.filter((link) => link.booking_id === selectedBookingId),delegates,getBookingById(selectedBookingId))
   }
 
   const getPublicBookingClientOptions = (selectedBooking: any) => {
@@ -670,7 +673,7 @@ export default function InvoicesPage() {
       .filter(Boolean)
       .join(' '),
   }))
-  const selectedBookingDelegateOptions = getDelegatesForSelectedBooking().map((delegate) => ({
+  const selectedBookingDelegateOptions = getDelegatesForSelectedBooking().filter((delegate) => !delegate.is_unnamed).map((delegate) => ({
     value: delegate.id,
     label: delegate.full_name || 'Delegate',
     detail: [delegate.email, delegate.phone, getClientById(delegate.client_id)?.company]
@@ -765,24 +768,9 @@ export default function InvoicesPage() {
     return null
   }
 
-  const loadExistingInvoiceNumbers = async () => {
-    try {
-      const data = await fetchPaginatedImportRecords<{ invoice_number: string | null }>(
-        async (from, to) =>
-          await supabase
-            .from('invoices')
-            .select('invoice_number')
-            .eq('organisation_id', organisationId)
-            .range(from, to)
-      )
-
-      return data.map((invoice) => invoice.invoice_number)
-    } catch {
-      return invoices.map((invoice) => invoice.invoice_number)
-    }
-  }
 
   const createInvoice = async () => {
+    if (selectedBooking?.billing_review_required && !confirm('Imported booking: previous invoice links were not included in the export. Check Administrate before creating another invoice. Continue?')) return
     if (!bookingId) {
       alert('Booking is required')
       return
@@ -813,8 +801,9 @@ export default function InvoicesPage() {
     let error: any = null
 
     for (let attempt = 0; attempt < 5; attempt += 1) {
-      const existingInvoiceNumbers = await loadExistingInvoiceNumbers()
-      const invoiceNumber = getNextInvoiceNumber(existingInvoiceNumbers)
+      const numberResult = await supabase.rpc('whiteleaf_next_invoice_number')
+      if (numberResult.error || !numberResult.data) { alert('Invoice numbering is unavailable. Check the Whiteleaf migration.'); return }
+      const invoiceNumber = numberResult.data as string
 
       const { error: insertError } = await supabase.from('invoices').insert({
         user_id: userData.user?.id,
@@ -865,6 +854,7 @@ export default function InvoicesPage() {
     setEditVatRate(invoice.vat_rate ? String(invoice.vat_rate) : '0')
     setEditDueDate(invoice.due_date || '')
     setEditPoNumber(invoice.po_number || '')
+    setEditRecipientEmail(getInvoiceRecipientEmail(invoice))
   }
 
   const cancelEditing = () => {
@@ -874,6 +864,7 @@ export default function InvoicesPage() {
     setEditVatRate('0')
     setEditDueDate('')
     setEditPoNumber('')
+    setEditRecipientEmail('')
   }
 
   const saveInvoiceEdit = async (invoiceId: string) => {
@@ -886,6 +877,9 @@ export default function InvoicesPage() {
     }
 
     const parsedAmount = parseRequiredPositiveNumber(editAmount, 'Amount')
+    if (editRecipientEmail.trim() && !validEmail(editRecipientEmail)) {
+      alert('Enter a valid recipient email address.'); return
+    }
     const parsedVatRate = parseOptionalNonNegativeNumber(editVatRate, 'VAT rate')
 
     if (parsedAmount.error || parsedVatRate.error) {
@@ -909,6 +903,7 @@ export default function InvoicesPage() {
         total_amount: total,
         due_date: editDueDate || null,
         po_number: normalizeOptionalPoNumber(editPoNumber),
+        recipient_email: editRecipientEmail.trim() || null,
       })
       .eq('id', invoiceId)
 
@@ -963,6 +958,13 @@ export default function InvoicesPage() {
     load(currentPage, search)
   }
 
+  const correctPayment = async (invoiceId: string) => {
+    if (!confirm('Correct an accidental paid mark? Financial details remain secured and unchanged.')) return
+    const { error } = await supabase.rpc('correct_invoice_payment', { p_invoice_id: invoiceId })
+    if (error) { alert(error.message); return }
+    await load(currentPage, search)
+  }
+
   const markAsSent = async (invoiceId: string) => {
     const invoiceToUpdate = invoices.find((invoice) => invoice.id === invoiceId)
 
@@ -1010,6 +1012,7 @@ export default function InvoicesPage() {
   }
 
   const getInvoiceRecipientName = (invoice: any) => {
+    if (invoice.secured_snapshot) return invoiceSnapshotPayload(invoice).recipientName
     if (invoice.recipient_name) return invoice.recipient_name
 
     const booking = getBookingById(invoice.booking_id)
@@ -1019,6 +1022,7 @@ export default function InvoicesPage() {
   }
 
   const getInvoiceRecipientEmail = (invoice: any) => {
+    if (invoice.secured_snapshot) return invoiceSnapshotPayload(invoice).recipientEmail
     if (invoice.recipient_email) return invoice.recipient_email
 
     const booking = getBookingById(invoice.booking_id)
@@ -1035,11 +1039,13 @@ export default function InvoicesPage() {
   }
 
   const getInvoiceCourseName = (invoice: any) => {
+    if (invoice.secured_snapshot) return invoiceSnapshotPayload(invoice).courseName
     const booking = getBookingById(invoice.booking_id)
     return booking?.course_name || 'Training course delivery'
   }
 
   const getInvoiceLineItems = (invoice: any): InvoiceLineItem[] => {
+    if (invoice.secured_snapshot) return invoiceSnapshotPayload(invoice).lineItems
     const courseName = getInvoiceCourseName(invoice)
     const linkedDelegates = bookingDelegateLinks
       .filter((link) => link.invoice_id === invoice.id)
@@ -1048,7 +1054,7 @@ export default function InvoicesPage() {
 
         return {
           ...link,
-          full_name: delegate?.full_name || 'Delegate',
+          full_name: delegate?.full_name || 'Unnamed Delegate',
         }
       })
 
@@ -1068,183 +1074,25 @@ export default function InvoicesPage() {
   }
 
   const generateInvoicePDF = (invoice: any) => {
-    const doc = new jsPDF()
-
-    const netAmount = Number(invoice.amount || 0)
-    const vatAmount = Number(invoice.vat_amount || 0)
-    const totalAmount = Number(invoice.total_amount || invoice.amount || 0)
-
-    const businessName = organisation?.name || 'Training Provider'
-    const businessEmail = organisation?.email || ''
-    const businessPhone = organisation?.phone || ''
-    const paymentDetails = organisation?.invoice_payment_details || ''
-
-    const courseName = getInvoiceCourseName(invoice)
-    const invoiceLineItems = getInvoiceLineItems(invoice)
-    const displayLineItems =
-      invoiceLineItems.length > 0
-        ? invoiceLineItems
-        : [{ description: courseName, amount: netAmount }]
-    const billTo = getInvoiceRecipientName(invoice)
-
-    const invoiceDate = invoice.created_at
-      ? getFormattedDate(invoice.created_at)
-      : getFormattedDate(new Date().toISOString())
-
-    doc.setFillColor(248, 250, 252)
-    doc.rect(0, 0, 210, 297, 'F')
-
-    doc.setFillColor(255, 255, 255)
-    doc.roundedRect(12, 12, 186, 273, 3, 3, 'F')
-
-    doc.setFillColor(17, 24, 39)
-    doc.roundedRect(12, 12, 186, 35, 3, 3, 'F')
-
-    doc.setTextColor(255, 255, 255)
-    doc.setFontSize(24)
-    doc.text('INVOICE', 22, 34)
-
-    doc.setFontSize(11)
-    doc.text(businessName, 188, 26, { align: 'right' })
-
-    if (businessEmail) {
-      doc.setFontSize(8)
-      doc.text(businessEmail, 188, 33, { align: 'right' })
+    try {
+      const booking = getBookingById(invoice.booking_id)
+      const payload = invoice.secured_at
+        ? invoiceSnapshotPayload(invoice)
+        : {
+            invoiceNumber: invoice.invoice_number || invoice.id,
+            recipientName: getInvoiceRecipientName(invoice),
+            courseName: getInvoiceCourseName(invoice), amount: Number(invoice.amount || 0),
+            vatAmount: Number(invoice.vat_amount || 0), totalAmount: Number(invoice.total_amount ?? invoice.amount ?? 0),
+            invoiceDate: invoice.created_at?.slice(0, 10), dueDate: invoice.due_date,
+            poNumber: invoice.po_number, businessName: organisation?.name || 'Training Provider',
+            businessEmail: organisation?.email, businessPhone: organisation?.phone,
+            businessAddress: organisation?.address, paymentDetails: organisation?.invoice_payment_details,
+            settings: organisation, lineItems: getInvoiceLineItems(invoice), courseSessions: booking?.booking_sessions || [],
+          }
+      generateInvoicePdf(payload).save(`${String(payload.invoiceNumber).replace(/[^a-zA-Z0-9-]/g, '-')}.pdf`)
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'Could not render invoice safely.')
     }
-
-    if (businessPhone) {
-      doc.text(businessPhone, 188, 39, { align: 'right' })
-    }
-
-    doc.setTextColor(17, 24, 39)
-
-    doc.setFillColor(249, 250, 251)
-    doc.setDrawColor(229, 231, 235)
-    doc.roundedRect(22, 60, 76, invoice.po_number ? 50 : 42, 3, 3, 'FD')
-
-    doc.setFontSize(9)
-    doc.setTextColor(107, 114, 128)
-    doc.text('INVOICE DETAILS', 28, 69)
-
-    doc.setFontSize(10)
-    doc.setTextColor(17, 24, 39)
-    doc.text(`Invoice No: ${invoice.invoice_number || invoice.id}`, 28, 78)
-    doc.text(`Date: ${invoiceDate}`, 28, 85)
-    doc.text(`Due Date: ${getFormattedDate(invoice.due_date)}`, 28, 92)
-    doc.text(`Status: ${getComputedInvoiceStatus(invoice)}`, 28, 99)
-
-    if (invoice.po_number) {
-      doc.text(`PO No: ${invoice.po_number}`, 28, 106)
-    }
-
-    doc.setFillColor(249, 250, 251)
-    doc.setDrawColor(229, 231, 235)
-    doc.roundedRect(112, 60, 76, 42, 3, 3, 'FD')
-
-    doc.setFontSize(9)
-    doc.setTextColor(107, 114, 128)
-    doc.text('BILL TO', 118, 69)
-
-    doc.setFontSize(12)
-    doc.setTextColor(17, 24, 39)
-    doc.text(billTo || 'Recipient', 118, 80)
-
-    doc.setFontSize(8)
-    doc.setTextColor(107, 114, 128)
-    doc.text(getInvoiceTargetLabel(invoice), 118, 89)
-
-    doc.setFillColor(17, 24, 39)
-    doc.roundedRect(22, 132, 166, 12, 2, 2, 'F')
-
-    doc.setTextColor(255, 255, 255)
-    doc.setFontSize(9)
-    doc.text('Description', 28, 140)
-    doc.text('Net', 128, 140)
-    doc.text('VAT', 150, 140)
-    doc.text('Total', 172, 140)
-
-    const visibleLineItems = displayLineItems.slice(0, 8)
-    const hiddenLineItemCount = displayLineItems.length - visibleLineItems.length
-    const lineItemHeight = Math.max(
-      20,
-      visibleLineItems.length * 10 + (hiddenLineItemCount > 0 ? 8 : 0)
-    )
-
-    doc.setFillColor(255, 255, 255)
-    doc.setDrawColor(229, 231, 235)
-    doc.rect(22, 144, 166, lineItemHeight, 'D')
-
-    doc.setTextColor(17, 24, 39)
-    doc.setFontSize(10)
-
-    visibleLineItems.forEach((lineItem, index) => {
-      const y = 154 + index * 10
-      const lineNet = Number(lineItem.amount || 0)
-      const lineVat = lineNet * (Number(invoice.vat_rate || 0) / 100)
-      const lineTotal = lineNet + lineVat
-      const descriptionLines = doc.splitTextToSize(lineItem.description, 88)
-
-      doc.text(descriptionLines.slice(0, 1), 28, y)
-      doc.text(`£${lineNet.toFixed(2)}`, 128, y)
-      doc.text(`£${lineVat.toFixed(2)}`, 150, y)
-      doc.text(`£${lineTotal.toFixed(2)}`, 172, y)
-    })
-
-    if (hiddenLineItemCount > 0) {
-      doc.setFontSize(8)
-      doc.setTextColor(107, 114, 128)
-      doc.text(
-        `+ ${hiddenLineItemCount} more delegate line(s)`,
-        28,
-        154 + visibleLineItems.length * 10
-      )
-    }
-
-    doc.setFillColor(249, 250, 251)
-    doc.setDrawColor(229, 231, 235)
-    doc.roundedRect(112, 178, 76, 42, 3, 3, 'FD')
-
-    doc.setFontSize(10)
-    doc.setTextColor(75, 85, 99)
-    doc.text('Net Amount', 120, 190)
-    doc.text(`£${netAmount.toFixed(2)}`, 180, 190, { align: 'right' })
-
-    doc.text(`VAT (${invoice.vat_rate || 0}%)`, 120, 202)
-    doc.text(`£${vatAmount.toFixed(2)}`, 180, 202, { align: 'right' })
-
-    doc.setDrawColor(209, 213, 219)
-    doc.line(120, 208, 180, 208)
-
-    doc.setFontSize(14)
-    doc.setTextColor(17, 24, 39)
-    doc.text('Total', 120, 216)
-    doc.text(`£${totalAmount.toFixed(2)}`, 180, 216, { align: 'right' })
-
-    if (paymentDetails) {
-      doc.setFillColor(255, 247, 237)
-      doc.setDrawColor(254, 215, 170)
-      doc.roundedRect(22, 178, 80, 42, 3, 3, 'FD')
-
-      doc.setFontSize(9)
-      doc.setTextColor(154, 52, 18)
-      doc.text('PAYMENT DETAILS', 28, 188)
-
-      doc.setFontSize(8)
-      doc.setTextColor(67, 20, 7)
-
-      const paymentLines = doc.splitTextToSize(paymentDetails, 68)
-      doc.text(paymentLines, 28, 198)
-    }
-
-    doc.setDrawColor(229, 231, 235)
-    doc.line(22, 265, 188, 265)
-
-    doc.setFontSize(8)
-    doc.setTextColor(107, 114, 128)
-    doc.text('Generated by Hercules OS', 22, 274)
-    doc.text('Thank you for your business.', 188, 274, { align: 'right' })
-
-    doc.save(`${invoice.invoice_number || 'invoice'}.pdf`)
   }
 
   const sendInvoiceEmail = async (invoice: any) => {
@@ -1253,41 +1101,21 @@ export default function InvoicesPage() {
       return
     }
 
-    const recipientEmail =
-      recipientEmails[invoice.id] || getInvoiceRecipientEmail(invoice)
+    const recipientEmail = getInvoiceRecipientEmail(invoice)
 
     if (!recipientEmail) {
       alert('Enter a recipient email first')
       return
     }
 
+    const force = Boolean(invoice.sent_at)
+    if (force && !confirm('This invoice has already been sent. Send another copy to its saved recipient?')) return
     setSendingId(invoice.id)
 
-    const response = await fetch('/api/send-invoice-email', {
+    const response = await authenticatedFetch('/api/send-invoice-email', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        to: recipientEmail,
-        invoiceNumber: invoice.invoice_number || invoice.id,
-        recipientName: getInvoiceRecipientName(invoice),
-        clientName: getInvoiceRecipientName(invoice),
-        courseName: getInvoiceCourseName(invoice),
-        amount: invoice.amount,
-        vatAmount: invoice.vat_amount,
-        totalAmount: invoice.total_amount || invoice.amount,
-        dueDate: getFormattedDate(invoice.due_date),
-        poNumber: invoice.po_number || '',
-        status: getComputedInvoiceStatus(invoice),
-        lineItems: getInvoiceLineItems(invoice),
-        businessName: organisation?.name || 'Hercules OS',
-        businessEmail: organisation?.email || '',
-        businessPhone: organisation?.phone || '',
-        paymentDetails: organisation?.invoice_payment_details || '',
-        organisationId,
-        invoiceId: invoice.id,
-      }),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ invoiceId: invoice.id, force, requestId: crypto.randomUUID() }),
     })
 
     const result = await response.json()
@@ -1301,7 +1129,7 @@ export default function InvoicesPage() {
 
     await load(currentPage, search)
 
-    alert('Invoice email sent')
+    alert(result.summary?.skippedAlreadySent ? 'This invoice delivery was already recorded. No duplicate email was sent.' : 'Invoice email sent')
 
     setRecipientEmails((previous) => ({
       ...previous,
@@ -1891,19 +1719,15 @@ export default function InvoicesPage() {
                           <div className="mt-4">
                             <input
                               className={`${inputClass} w-full`}
-                              placeholder={savedRecipientEmail || 'Recipient email'}
-                              value={recipientEmails[invoice.id] || ''}
-                              onChange={(e) =>
-                                setRecipientEmails((previous) => ({
-                                  ...previous,
-                                  [invoice.id]: e.target.value,
-                                }))
-                              }
+                              aria-label="Saved invoice recipient email"
+                              placeholder="No saved recipient email"
+                              value={savedRecipientEmail}
+                              readOnly
                             />
 
                             {savedRecipientEmail && (
                               <p className="text-xs text-slate-500 mt-2">
-                                Leave blank to send to saved recipient email.
+                                Sent to the saved invoice recipient. Edit before securing to change it.
                               </p>
                             )}
                           </div>
@@ -1971,6 +1795,11 @@ export default function InvoicesPage() {
                               </button>
                             )}
 
+                            {invoice.status === 'paid' && (
+                              <button className={buttonSecondary} onClick={() => correctPayment(invoice.id)}>
+                                Correct payment
+                              </button>
+                            )}
                             {invoice.status !== 'paid' && (
                               <button
                                 className={buttonSecondary}
@@ -2003,7 +1832,7 @@ export default function InvoicesPage() {
                         </h3>
 
                         <p className="text-xs text-slate-500 mt-1">
-                          Update invoice totals and due date. Booking and recipient are kept the same.
+                          Update totals, due date or recipient email before securing. Booking and recipient identity stay the same.
                         </p>
                       </div>
 
@@ -2036,6 +1865,11 @@ export default function InvoicesPage() {
                           value={editVatRate}
                           onChange={(e) => setEditVatRate(e.target.value)}
                         />
+
+                        <label className="md:col-span-2 flex flex-col gap-1 text-xs font-medium text-slate-600">
+                          Recipient email
+                          <input className={inputClass} type="email" value={editRecipientEmail} onChange={(e) => setEditRecipientEmail(e.target.value)} />
+                        </label>
 
                         <label className="flex flex-col gap-1 text-xs font-medium text-slate-600">
                           PO number optional
@@ -2155,6 +1989,7 @@ export default function InvoicesPage() {
           )}
         </div>
       </div>
+      <HistoricalInvoices />
     </div>
   )
 }

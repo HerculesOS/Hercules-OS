@@ -15,9 +15,9 @@ export default function CoursesPage() {
   const [defaultPrice, setDefaultPrice] = useState('')
   const [defaultDuration, setDefaultDuration] = useState('')
   const [durationDays, setDurationDays] = useState('1')
-  const [defaultStartTime, setDefaultStartTime] = useState('')
-  const [defaultEndTime, setDefaultEndTime] = useState('')
-  const [certificateValidityYears, setCertificateValidityYears] = useState('')
+  const [defaultStartTime, setDefaultStartTime] = useState('09:00')
+  const [defaultEndTime, setDefaultEndTime] = useState('16:00')
+  const [certificateValidityYears, setCertificateValidityYears] = useState('3')
   const [notes, setNotes] = useState('')
 
   const [search, setSearch] = useState('')
@@ -34,6 +34,7 @@ export default function CoursesPage() {
   const [editDefaultEndTime, setEditDefaultEndTime] = useState('')
   const [editCertificateValidityYears, setEditCertificateValidityYears] = useState('')
   const [editNotes, setEditNotes] = useState('')
+  const [editCatalogueStatus, setEditCatalogueStatus] = useState('unknown')
 
   const inputClass =
     'border border-slate-200 bg-white px-3 py-2 rounded-md text-sm outline-none focus:border-slate-400 focus:ring-2 focus:ring-slate-100'
@@ -106,6 +107,8 @@ export default function CoursesPage() {
       default_start_time: defaultStartTime || null,
       default_end_time: defaultEndTime || null,
       certificate_validity_years: parsedValidityYears.value,
+      timezone: 'Europe/London',
+      catalogue_status: 'active',
       notes: notes.trim() || null,
     })
 
@@ -119,9 +122,9 @@ export default function CoursesPage() {
     setDefaultPrice('')
     setDefaultDuration('')
     setDurationDays('1')
-    setDefaultStartTime('')
-    setDefaultEndTime('')
-    setCertificateValidityYears('')
+    setDefaultStartTime('09:00')
+    setDefaultEndTime('16:00')
+    setCertificateValidityYears('3')
     setNotes('')
 
     load()
@@ -142,6 +145,7 @@ export default function CoursesPage() {
         : ''
     )
     setEditNotes(course.notes || '')
+    setEditCatalogueStatus(course.catalogue_status || 'unknown')
   }
 
   const cancelEditing = () => {
@@ -188,9 +192,11 @@ export default function CoursesPage() {
         default_start_time: editDefaultStartTime || null,
         default_end_time: editDefaultEndTime || null,
         certificate_validity_years: parsedValidityYears.value,
+        catalogue_status: editCatalogueStatus,
         notes: editNotes.trim() || null,
       })
       .eq('id', courseId)
+      .eq('organisation_id', organisationId)
 
     setSavingEdit(false)
 
@@ -471,7 +477,7 @@ export default function CoursesPage() {
                               </h3>
 
                               <span className="border border-emerald-100 bg-emerald-50 text-emerald-700 px-2.5 py-1 rounded-md text-xs font-medium">
-                                Active
+                                {course.catalogue_status === 'archived' ? 'Archived' : course.catalogue_status === 'active' ? 'Active' : 'Status not supplied'}
                               </span>
                             </div>
 
@@ -628,6 +634,13 @@ export default function CoursesPage() {
                               setEditCertificateValidityYears(e.target.value)
                             }
                           />
+
+                          <label className="text-sm text-slate-600">Course status
+                            <select className={`${inputClass} mt-1 w-full`} value={editCatalogueStatus} onChange={(e) => setEditCatalogueStatus(e.target.value)}>
+                              <option value="unknown">Not confirmed</option><option value="active">Active</option><option value="archived">Archived</option>
+                            </select>
+                          </label>
+                          <p className="text-xs text-slate-500 md:col-span-2">Certificate validity applies to new certificates only. Existing issue and expiry dates do not change.</p>
 
                           <textarea
                             className={`${inputClass} md:col-span-2 min-h-24`}

@@ -1,11 +1,15 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { addCertificateCalendarYears, certificateValidityYears, findBookingCourse } from '@/lib/courseCertificateValidity'
 import Link from 'next/link'
 import { useParams, useRouter } from 'next/navigation'
 import jsPDF from 'jspdf'
 import QRCode from 'qrcode'
 import { supabase } from '@/lib/supabaseClient'
+import { downloadCertificate } from '@/lib/downloadCertificate'
+import { authenticatedFetch } from '@/lib/authenticatedFetch'
+import { sendBookingEmail } from '@/lib/bookingEmailRequest'
 import { getOrCreateAccount } from '@/lib/account'
 import { formatAppDate, formatAppTimeRange } from '@/lib/formatters'
 import { createCertificateVerificationId } from '@/lib/certificateVerification'
@@ -23,6 +27,11 @@ import {
 } from '@/lib/bookingSessions'
 import { parseOptionalNonNegativeNumber } from '@/lib/numberValidation'
 import { fetchPaginatedImportRecords } from '@/lib/importCsv'
+import ClientPicker from '../ClientPicker'
+import PublicBookers from './PublicBookers'
+import { AddReservedPlaces, UnnamedPlaceCard } from './BookingPlaces'
+import { bookingPlaceRows } from '@/lib/bookingPlaces'
+import { publicBookingRecipients } from '@/lib/publicBookingRecipients'
 import { getComputedBookingStatus } from '@/lib/bookingStatus'
 import { getComputedCertificateStatus } from '@/lib/certificateStatus'
 import { getJoiningInstructionDraft } from '@/lib/joiningInstructions'
@@ -123,6 +132,7 @@ export default function BookingDetailPage() {
   const [publicInvoiceMessage, setPublicInvoiceMessage] = useState('')
   const [certificateIssueDate, setCertificateIssueDate] = useState('')
   const [certificateExpiryDate, setCertificateExpiryDate] = useState('')
+  const certificateExpiryOverridden = useRef(false)
   const [creatingCertificates, setCreatingCertificates] = useState(false)
   const [sendingCertificates, setSendingCertificates] = useState(false)
   const [savingRegister, setSavingRegister] = useState(false)
@@ -148,13 +158,6 @@ export default function BookingDetailPage() {
 
   const getDateString = (date: Date) => {
     return date.toISOString().split('T')[0]
-  }
-
-  const addYearsToDate = (dateString: string, years: number) => {
-    const baseDate = dateString ? new Date(dateString) : new Date()
-    baseDate.setFullYear(baseDate.getFullYear() + years)
-
-    return getDateString(baseDate)
   }
 
   const replaceCertificatePlaceholders = (
@@ -213,10 +216,7 @@ export default function BookingDetailPage() {
       if (selectedBookingTemplate) return selectedBookingTemplate
     }
 
-    const matchedCourseTemplate = localCourseTemplates.find(
-      (course) =>
-        course.name?.toLowerCase() === bookingData.course_name?.toLowerCase()
-    )
+    const matchedCourseTemplate = findBookingCourse(bookingData, localCourseTemplates)
 
     if (matchedCourseTemplate) {
       const courseSpecificTemplate = localCertificateTemplates.find(
@@ -241,12 +241,8 @@ export default function BookingDetailPage() {
     )
   }
 
-  const getDefaultExpiryDate = (issueDate: string) => {
-    const template = getCertificateTemplateForBooking()
-    const validityYears = Number(template?.validity_years ?? 3)
-
-    return addYearsToDate(issueDate, validityYears)
-  }
+  const getDefaultExpiryDate = (issueDate: string, template = getCertificateTemplateForBooking(), bookingData = booking, courses = courseTemplates) =>
+    addCertificateCalendarYears(issueDate, certificateValidityYears(findBookingCourse(bookingData, courses), template))
 
   const load = async () => {
     const currentProfile = await getOrCreateAccount()
@@ -262,7 +258,7 @@ export default function BookingDetailPage() {
 
     const { data: bookingData, error: bookingError } = await supabase
       .from('bookings')
-      .select('*, booking_sessions(*)')
+      .select('*, booking_sessions:booking_sessions!wl_link_booking_sessions_booking_id_23a82d3c(*)')
       .eq('id', bookingId)
       .eq('organisation_id', currentProfile.organisation_id)
       .single()
@@ -344,7 +340,7 @@ export default function BookingDetailPage() {
       bookingLinks.map((link) => [link.delegate_id, link])
     )
 
-    const delegateIds = bookingLinks.map((link) => link.delegate_id)
+    const delegateIds = bookingLinks.map((link) => link.delegate_id).filter(Boolean)
 
     let bookingDelegatesData: any[] = []
 
@@ -356,25 +352,9 @@ export default function BookingDetailPage() {
         .eq('organisation_id', currentProfile.organisation_id)
         .order('full_name', { ascending: true })
 
-      bookingDelegatesData = (data || []).map((delegate) => {
-        const link = bookingLinksByDelegateId.get(delegate.id) || {}
-        const normalizedRegister = normalizeRegisterRow({
-          attendance_status: link.attendance_status,
-          result_status: link.result_status,
-        })
-
-        return {
-          ...delegate,
-          booking_delegate_id: link.id,
-          attendance_status: normalizedRegister.attendance_status,
-          result_status: normalizedRegister.result_status,
-          attendance_notes: link.attendance_notes || '',
-          register_marked_at: link.register_marked_at || null,
-          unit_price: Number(link.unit_price || 0),
-          invoice_id: link.invoice_id || null,
-          invoice_line_description: link.invoice_line_description || '',
-        }
-      })
+      bookingDelegatesData = bookingPlaceRows(bookingLinks,data || [],bookingData).map((person) => normalizeRegisterRow(person))
+    } else {
+      bookingDelegatesData = bookingPlaceRows(bookingLinks,[],bookingData).map((person) => normalizeRegisterRow(person))
     }
 
     const delegateClientIds = bookingDelegatesData
@@ -389,17 +369,7 @@ export default function BookingDetailPage() {
     )
     let clientsData: any[] = []
 
-    if (bookingData.course_delivery_type === 'public') {
-      clientsData = await fetchPaginatedImportRecords<any>(
-        async (from, to) =>
-          await supabase
-            .from('clients')
-            .select('id, company, name, email, phone, address')
-            .eq('organisation_id', currentProfile.organisation_id)
-            .order('company', { ascending: true })
-            .range(from, to)
-      )
-    } else if (visibleClientIds.length > 0) {
+    if (visibleClientIds.length > 0) {
       const { data } = await supabase
         .from('clients')
         .select('*')
@@ -453,7 +423,7 @@ export default function BookingDetailPage() {
     setDelegates(bookingDelegatesData)
 
     setEditTrainerId(bookingData.trainer_id || '')
-    setEditCourseTemplateId('')
+    setEditCourseTemplateId(bookingData.course_template_id || '')
     setEditCertificateTemplateId(bookingData.certificate_template_id || '')
     setEditCourseName(bookingData.course_name || '')
     setEditDate(bookingData.date || '')
@@ -478,11 +448,10 @@ export default function BookingDetailPage() {
     )
 
     if (!certificateIssueDate) {
-      const issueDate = bookingData.date || getDateString(new Date())
-      const validityYears = Number(selectedTemplate?.validity_years ?? 3)
+      const issueDate = bookingData.end_date || bookingData.date || getDateString(new Date())
 
       setCertificateIssueDate(issueDate)
-      setCertificateExpiryDate(addYearsToDate(issueDate, validityYears))
+      setCertificateExpiryDate(getDefaultExpiryDate(issueDate, selectedTemplate, bookingData, courseTemplatesData || []))
     }
 
     setLoading(false)
@@ -684,7 +653,7 @@ export default function BookingDetailPage() {
 
   const startEditing = () => {
     setEditTrainerId(booking.trainer_id || '')
-    setEditCourseTemplateId('')
+    setEditCourseTemplateId(booking.course_template_id || '')
     setEditCertificateTemplateId(booking.certificate_template_id || '')
     setEditCourseName(booking.course_name || '')
     setEditDate(booking.date || '')
@@ -704,7 +673,7 @@ export default function BookingDetailPage() {
   const cancelEditing = () => {
     setEditing(false)
     setEditTrainerId(booking.trainer_id || '')
-    setEditCourseTemplateId('')
+    setEditCourseTemplateId(booking.course_template_id || '')
     setEditCertificateTemplateId(booking.certificate_template_id || '')
     setEditCourseName(booking.course_name || '')
     setEditDate(booking.date || '')
@@ -751,6 +720,7 @@ export default function BookingDetailPage() {
         trainer_id: editTrainerId || null,
         certificate_template_id: editCertificateTemplateId || null,
         course_name: editCourseName,
+        course_template_id: editCourseTemplateId || null,
         date: legacyFields.date,
         end_date: legacyFields.end_date || legacyFields.date,
         start_time: legacyFields.start_time,
@@ -814,9 +784,8 @@ export default function BookingDetailPage() {
       (template) => template.id === editCertificateTemplateId
     )
 
-    if (selectedTemplate && certificateIssueDate) {
-      const validityYears = Number(selectedTemplate.validity_years ?? 3)
-      setCertificateExpiryDate(addYearsToDate(certificateIssueDate, validityYears))
+    if (certificateIssueDate && !certificateExpiryOverridden.current) {
+      setCertificateExpiryDate(getDefaultExpiryDate(certificateIssueDate, selectedTemplate, { ...booking, course_template_id: editCourseTemplateId || null, course_name: editCourseName }))
     }
 
     load()
@@ -845,9 +814,8 @@ export default function BookingDetailPage() {
       (template) => template.id === editCertificateTemplateId
     )
 
-    if (selectedTemplate && certificateIssueDate) {
-      const validityYears = Number(selectedTemplate.validity_years ?? 3)
-      setCertificateExpiryDate(addYearsToDate(certificateIssueDate, validityYears))
+    if (selectedTemplate && certificateIssueDate && !certificateExpiryOverridden.current) {
+      setCertificateExpiryDate(getDefaultExpiryDate(certificateIssueDate, selectedTemplate))
     }
 
     load()
@@ -898,16 +866,7 @@ export default function BookingDetailPage() {
 
     setSendingConfirmation(true)
 
-    const response = await fetch('/api/send-booking-confirmation', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        bookingId: booking.id,
-        organisationId: profile.organisation_id,
-      }),
-    })
+    const response = await sendBookingEmail('confirmation', booking.id)
 
     const result = await response.json()
 
@@ -922,43 +881,19 @@ export default function BookingDetailPage() {
 
     if (summary.recipientMode === 'public') {
       alert(
-        `Booking confirmation sent to ${summary.sent || 0} delegate email address(es). Missing email: ${summary.skippedMissingEmail || 0}. Failed: ${summary.failed || 0}.`
+        `Booking confirmation sent to ${summary.sent || 0} booking contact/delegate recipient(s). Missing email: ${summary.skippedMissingEmail || 0}. Failed: ${summary.failed || 0}.`
       )
     } else {
-      alert('Booking confirmation sent to the booking contact.')
+      alert(summary.skippedAlreadySent && !summary.sent ? 'Already sent; no duplicate confirmation was sent.' : 'Booking confirmation sent to the booking contact.')
     }
   }
 
   const sendBookingReminder = async () => {
-    if (!recipientEmail) {
-      alert('Enter a recipient email first')
-      return
-    }
-
     const trainer = getTrainer()
 
     setSendingReminder(true)
 
-    const response = await fetch('/api/send-booking-reminder', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        to: recipientEmail,
-        clientName: getBookingClientDisplay(),
-        courseName: booking.course_name,
-        date: getFormattedCourseDays(),
-        startTime: getFormattedTimeRange(booking.start_time, null),
-        endTime: booking.end_time ? getFormattedTimeRange(booking.end_time, null) : '',
-        location: booking.location,
-        trainerName: trainer?.name || '',
-        businessName: organisation?.name || 'Hercules OS',
-        businessEmail: organisation?.email || '',
-        businessPhone: organisation?.phone || '',
-        organisationId: profile.organisation_id,
-      }),
-    })
+    const response = await sendBookingEmail('reminder', booking.id)
 
     const result = await response.json()
 
@@ -969,7 +904,7 @@ export default function BookingDetailPage() {
       return
     }
 
-    alert('Booking reminder sent')
+    alert(result.summary?.skippedAlreadySent && !result.summary?.sent ? 'Already sent; no duplicate reminder was sent.' : 'Booking reminder sent')
   }
 
   const applyJoiningInstructionTemplate = (templateId: string) => {
@@ -1046,16 +981,10 @@ export default function BookingDetailPage() {
     setSendingJoiningInstructions(true)
     setJoiningInstructionMessage('')
 
-    const response = await fetch('/api/send-joining-instructions', {
+    const response = await authenticatedFetch('/api/send-joining-instructions', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        bookingId: booking.id,
-        organisationId: profile.organisation_id,
-        force,
-      }),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bookingId: booking.id, force, requestId: crypto.randomUUID() }),
     })
 
     const result = await response.json()
@@ -1079,7 +1008,7 @@ export default function BookingDetailPage() {
       const recipientText =
         summary.recipientMode === 'private'
           ? 'booking contact'
-          : 'delegate email address(es)'
+          : 'booking contact/delegate recipient(s)'
 
       setJoiningInstructionMessage(
         `Sent to ${summary.sent || 0} ${recipientText}. Missing email: ${summary.skippedMissingEmail || 0}. Failed: ${summary.failed || 0}.`
@@ -1443,7 +1372,7 @@ export default function BookingDetailPage() {
 
       const { error } = await supabase
         .from('booking_delegates')
-        .update({ unit_price: row.parsedPrice.value || 0 })
+        .update({ unit_price: row.parsedPrice.value ?? null })
         .eq('id', row.delegate.booking_delegate_id)
         .eq('organisation_id', profile.organisation_id)
 
@@ -1459,24 +1388,9 @@ export default function BookingDetailPage() {
     load()
   }
 
-  const loadExistingInvoiceNumbers = async () => {
-    try {
-      const data = await fetchPaginatedImportRecords<{ invoice_number: string | null }>(
-        async (from, to) =>
-          await supabase
-            .from('invoices')
-            .select('invoice_number')
-            .eq('organisation_id', profile.organisation_id)
-            .range(from, to)
-      )
-
-      return data.map((invoice) => invoice.invoice_number)
-    } catch {
-      return invoices.map((invoice) => invoice.invoice_number)
-    }
-  }
 
   const createPublicDelegateInvoice = async () => {
+    if (booking.billing_review_required && !confirm('Imported booking: check Administrate for previous invoices before invoicing these registrations. Continue?')) return
     if (!isPublicBooking()) return
 
     if (publicInvoiceSummary.selectedCount === 0) {
@@ -1536,6 +1450,9 @@ export default function BookingDetailPage() {
       return
     }
 
+    if (parsedInvoiceRows.some((row) => row.parsedPrice.value == null)) {
+      alert('Enter a price for every selected delegate or reserved place before invoicing.'); return
+    }
     const netAmount = parsedInvoiceRows.reduce(
       (total, row) => total + (row.parsedPrice.value || 0),
       0
@@ -1561,8 +1478,9 @@ export default function BookingDetailPage() {
     setCreatingPublicInvoice(true)
 
     for (let attempt = 0; attempt < 5; attempt += 1) {
-      const existingInvoiceNumbers = await loadExistingInvoiceNumbers()
-      const invoiceNumber = getNextInvoiceNumber(existingInvoiceNumbers)
+      const numberResult = await supabase.rpc('whiteleaf_next_invoice_number')
+      if (numberResult.error || !numberResult.data) { setCreatingPublicInvoice(false); alert('Invoice numbering is unavailable. Check the Whiteleaf migration.'); return }
+      const invoiceNumber = numberResult.data as string
 
       const { data, error: insertError } = await supabase
         .from('invoices')
@@ -1725,7 +1643,7 @@ export default function BookingDetailPage() {
             register_marked_at: now,
           })
           .eq('booking_id', booking.id)
-          .eq('delegate_id', delegate.id)
+          .eq('id', delegate.booking_delegate_id)
           .eq('organisation_id', profile.organisation_id)
       )
     )
@@ -1754,8 +1672,8 @@ export default function BookingDetailPage() {
       skippedExistingCertificate: number
     }
   ) => {
-    if (!certificateIssueDate || !certificateExpiryDate) {
-      alert('Issue date and expiry date are required')
+    if (!certificateIssueDate) {
+      alert('Issue date is required')
       return false
     }
 
@@ -1771,11 +1689,19 @@ export default function BookingDetailPage() {
     }
 
     const selectedTemplate = getCertificateTemplateForBooking()
+    if (selectedTemplate?.pdf_design === 'whiteleaf-v1' && !selectedTemplate.qualification_text?.trim()) {
+      alert('Confirm the approved Whiteleaf qualification wording in the certificate template first.'); return false
+    }
 
     if (!selectedTemplate) {
       alert('No certificate template found. Create a default certificate template in Settings first.')
       return false
     }
+
+    if (!certificateExpiryDate && selectedTemplate.pdf_design !== 'whiteleaf-v1') {
+      alert('Choose an expiry date before generating certificates.'); return false
+    }
+    if (!certificateExpiryDate && !confirm('Generate these Whiteleaf certificates without an expiry date? Confirm this is correct for the qualification.')) return false
 
     setCreatingCertificates(true)
 
@@ -1801,10 +1727,12 @@ export default function BookingDetailPage() {
         booking_id: booking.id,
         delegate_id: delegate.id,
         certificate_template_id: selectedTemplate.id,
+        pdf_design: selectedTemplate.pdf_design || 'generic',
+        qualification_text: replaceCertificatePlaceholders(selectedTemplate.qualification_text || '', placeholderValues) || null,
         learner_name: delegate.full_name,
         course_name: booking.course_name,
         issue_date: certificateIssueDate,
-        expiry_date: certificateExpiryDate,
+        expiry_date: certificateExpiryDate || null,
         certificate_number: certificateNumber,
         verification_id: createCertificateVerificationId(),
         certificate_title: replaceCertificatePlaceholders(
@@ -1913,145 +1841,12 @@ export default function BookingDetailPage() {
   }
 
   const downloadCertificatePDF = async (certificate: any, delegate?: any) => {
-    const delegateClient = delegate ? getClientForDelegate(delegate) : null
-
-    const doc = new jsPDF({
-      orientation: 'landscape',
-      unit: 'mm',
-      format: 'a4',
-    })
-
-    const businessName = organisation?.name || 'Training Provider'
-    const businessEmail = organisation?.email || ''
-    const businessPhone = organisation?.phone || ''
-    const learnerName = certificate.learner_name || delegate?.full_name || 'Learner'
-    const courseName = certificate.course_name || booking.course_name || 'Training Course'
-    const title = certificate.certificate_title || 'Certificate of Completion'
-    const body =
-      certificate.certificate_body ||
-      `This is to certify that ${learnerName} has successfully completed ${courseName}.`
-    const footer =
-      certificate.certificate_footer ||
-      'This certificate can be verified online using the certificate number.'
-    const signatureName = certificate.signature_name || businessName
-    const signatureTitle = certificate.signature_title || 'Training Provider'
-    const issueDate = getFormattedDate(certificate.issue_date)
-    const expiryDate = getFormattedDate(certificate.expiry_date)
-    const certificateNumber = certificate.certificate_number || 'Not set'
-
-    let verificationId = ''
-
     try {
-      verificationId = await ensureCertificateVerificationId(certificate)
-    } catch (error: any) {
-      alert(error.message || 'Could not prepare certificate verification link')
-      return
+      const verificationId = await ensureCertificateVerificationId(certificate)
+      await downloadCertificate(certificate, organisation, `${window.location.origin}/verify/${verificationId}`)
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'Certificate PDF could not be created.')
     }
-
-    const verificationUrl = `${window.location.origin}/verify/${verificationId}`
-
-    let qrDataUrl = ''
-
-    try {
-      qrDataUrl = await QRCode.toDataURL(verificationUrl, {
-        margin: 1,
-        width: 240,
-      })
-    } catch {
-      qrDataUrl = ''
-    }
-
-    doc.setFillColor(248, 250, 252)
-    doc.rect(0, 0, 297, 210, 'F')
-
-    doc.setFillColor(255, 255, 255)
-    doc.roundedRect(15, 15, 267, 180, 4, 4, 'F')
-
-    doc.setDrawColor(17, 24, 39)
-    doc.setLineWidth(1.2)
-    doc.roundedRect(22, 22, 253, 166, 3, 3, 'D')
-
-    doc.setDrawColor(209, 213, 219)
-    doc.setLineWidth(0.4)
-    doc.roundedRect(28, 28, 241, 154, 2, 2, 'D')
-
-    doc.setTextColor(17, 24, 39)
-    doc.setFontSize(16)
-    doc.text(businessName, 148.5, 40, { align: 'center' })
-
-    doc.setFontSize(30)
-    doc.text(title, 148.5, 63, { align: 'center' })
-
-    doc.setDrawColor(17, 24, 39)
-    doc.setLineWidth(0.5)
-    doc.line(80, 72, 217, 72)
-
-    doc.setFontSize(13)
-    doc.setTextColor(75, 85, 99)
-    doc.text('Presented to', 148.5, 86, { align: 'center' })
-
-    doc.setFontSize(28)
-    doc.setTextColor(17, 24, 39)
-    doc.text(learnerName, 148.5, 103, { align: 'center' })
-
-    doc.setFontSize(12)
-    doc.setTextColor(75, 85, 99)
-    doc.text(doc.splitTextToSize(body, 190), 148.5, 119, { align: 'center' })
-
-    doc.setFontSize(10)
-    doc.setTextColor(55, 65, 81)
-
-    if (delegateClient?.company || client?.company) {
-      doc.text(`Client: ${delegateClient?.company || client?.company}`, 45, 142)
-    }
-
-    doc.text(`Course: ${courseName}`, 45, 150)
-    doc.text(`Issue Date: ${issueDate}`, 45, 158)
-    doc.text(`Expiry Date: ${expiryDate}`, 45, 166)
-    doc.text(`Certificate No: ${certificateNumber}`, 45, 174)
-
-    if (qrDataUrl) {
-      doc.addImage(qrDataUrl, 'PNG', 132, 141, 34, 34)
-      doc.setFontSize(7)
-      doc.setTextColor(107, 114, 128)
-      doc.text('Scan to verify', 149, 179, { align: 'center' })
-    }
-
-    doc.setDrawColor(17, 24, 39)
-    doc.line(198, 153, 255, 153)
-
-    doc.setFontSize(12)
-    doc.setTextColor(17, 24, 39)
-    doc.text(signatureName, 226.5, 162, { align: 'center' })
-
-    doc.setFontSize(9)
-    doc.setTextColor(75, 85, 99)
-    doc.text(signatureTitle, 226.5, 169, { align: 'center' })
-
-    doc.setFontSize(8)
-    doc.setTextColor(107, 114, 128)
-    doc.text(doc.splitTextToSize(footer, 210), 148.5, 186, { align: 'center' })
-
-    if (businessEmail || businessPhone) {
-      doc.setFontSize(8)
-      doc.text(
-        `${businessEmail}${businessEmail && businessPhone ? ' - ' : ''}${businessPhone}`,
-        148.5,
-        194,
-        { align: 'center' }
-      )
-    }
-
-    doc.setFontSize(6)
-    doc.setTextColor(156, 163, 175)
-    doc.text(verificationUrl, 148.5, 201, { align: 'center' })
-
-    const safeName = learnerName
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/(^-|-$)/g, '')
-
-    doc.save(`${safeName || 'certificate'}-${certificateNumber}.pdf`)
   }
 
   const sendCertificatesForDelegates = async (
@@ -2074,6 +1869,9 @@ export default function BookingDetailPage() {
       return
     }
 
+    if (delegatesToEmail.some(({ certificate }) => certificate.certificate_emailed_at) &&
+      !confirm('Some certificates have already been emailed. Send another copy to those delegates as well?')) return
+
     setSendingCertificates(true)
 
     let sentCount = 0
@@ -2092,29 +1890,17 @@ export default function BookingDetailPage() {
       const verificationUrl =
         `${window.location.origin}/verify/${verificationId}`
 
-      const response = await fetch('/api/send-certificate-email', {
+      const response = await authenticatedFetch('/api/send-certificate-email', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          to: delegate.email,
-          learnerName: certificate.learner_name,
-          courseName: certificate.course_name,
-          issueDate: getFormattedDate(certificate.issue_date),
-          expiryDate: getFormattedDate(certificate.expiry_date),
-          certificateNumber: certificate.certificate_number,
-          verificationUrl,
-          businessName: organisation?.name || 'Hercules OS',
-          businessEmail: organisation?.email || '',
-          businessPhone: organisation?.phone || '',
-          organisationId: profile.organisation_id,
-          certificateId: certificate.id,
-        }),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ certificateId: certificate.id, force: Boolean(certificate.certificate_emailed_at), requestId: crypto.randomUUID() }),
       })
 
       if (response.ok) {
-        const sentAt = new Date().toISOString()
+        const emailResult = await response.json()
+        const sentAt = emailResult.summary?.sentAt || certificate.certificate_emailed_at
+
+        if (emailResult.summary?.skippedAlreadySent) continue
 
         sentCount += 1
         setCertificates((previous) =>
@@ -2273,7 +2059,10 @@ export default function BookingDetailPage() {
     getCertificateForDelegate
   )
   const registerStatus = getRegisterStatus(delegates)
-  const bookingEmailSummary = getBookingEmailRecipientSummary(booking, delegates)
+  const publicEmailSummary = isPublicBooking() ? publicBookingRecipients(delegates.map((person) => ({ id:person.booking_delegate_id,delegate_id:person.delegate_id,client_id:person.client_id,booker_name:person.booker_name,booker_email:person.booker_email })), delegates.filter((person)=>!person.is_unnamed)) : null
+  const bookingEmailSummary = publicEmailSummary
+    ? { mode: 'public' as const, count: publicEmailSummary.recipients.length, skippedMissingEmail: publicEmailSummary.skippedMissingEmail, missingPrivateContactEmail: false, recipients: publicEmailSummary.recipients }
+    : getBookingEmailRecipientSummary(booking, delegates)
 
   const registerStatusCopy = {
     not_started: 'Not started',
@@ -2481,7 +2270,7 @@ export default function BookingDetailPage() {
                 <div>
                   <p className="text-xs text-slate-500">Price</p>
                   <p className="font-medium text-slate-950 mt-1">
-                    £{Number(booking.price || 0).toFixed(2)}
+                    {booking.price == null ? 'Price requires review' : `£${Number(booking.price).toFixed(2)}`}
                   </p>
                 </div>
 
@@ -2678,7 +2467,7 @@ export default function BookingDetailPage() {
                 </p>
               ) : (
                 <p className="mt-1">
-                  Public course: {bookingEmailSummary.count} delegate email address(es),
+                  Public course: {bookingEmailSummary.count} booking contact/delegate recipient(s),
                   {' '}
                   {bookingEmailSummary.skippedMissingEmail} missing email.
                 </p>
@@ -2686,12 +2475,11 @@ export default function BookingDetailPage() {
             </div>
 
             <label className="grid gap-1 text-xs font-medium text-slate-600">
-              Reminder recipient
+              Reminder recipients
               <input
                 className={inputClass}
-                placeholder="Recipient email"
-                value={recipientEmail}
-                onChange={(e) => setRecipientEmail(e.target.value)}
+                value={booking.course_delivery_type === 'public' ? 'Saved public booking contacts, otherwise delegate emails' : booking.booking_contact_email || 'No booking contact email saved'}
+                readOnly
               />
             </label>
 
@@ -2749,6 +2537,9 @@ export default function BookingDetailPage() {
           </div>
         </div>
       </div>
+
+      <AddReservedPlaces booking={booking} organisationId={profile.organisation_id} onSaved={() => void load()} />
+      {isPublicBooking() && <PublicBookers bookingId={booking.id} organisationId={profile.organisation_id} delegates={delegates} onSaved={() => void load()} />}
 
       <div className={`${panelClass} mt-4`}>
         <div className={`${panelHeaderClass} flex flex-col lg:flex-row lg:items-start lg:justify-between gap-3`}>
@@ -2845,7 +2636,7 @@ export default function BookingDetailPage() {
                 </p>
               ) : (
                 <p className="mt-1">
-                  {bookingEmailSummary.count} delegate email address(es),
+                  {bookingEmailSummary.count} booking contact/delegate recipient(s),
                   {' '}
                   {bookingEmailSummary.skippedMissingEmail} without email
                 </p>
@@ -2950,7 +2741,7 @@ export default function BookingDetailPage() {
           </div>
 
           <span className="border border-slate-200 bg-slate-50 px-2.5 py-1 rounded-md text-xs font-medium text-slate-700 w-fit">
-            {delegates.length} delegates
+            {delegates.length} places · {delegates.filter((delegate)=>delegate.is_unnamed).length} awaiting details
           </span>
         </div>
 
@@ -3038,19 +2829,15 @@ export default function BookingDetailPage() {
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {isPublicBooking() && (
-                  <select
-                    className={`${inputClass} md:col-span-2`}
+                  <ClientPicker
+                    inputClass={`${inputClass} w-full`}
+                    organisationId={profile?.organisation_id}
+                    clients={clients}
                     value={delegateClientId}
-                    onChange={(e) => setDelegateClientId(e.target.value)}
-                  >
-                    <option value="">No client / individual learner</option>
-
-                    {clients.map((clientItem) => (
-                      <option key={clientItem.id} value={clientItem.id}>
-                        {clientItem.company} - {clientItem.name}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(id) => setDelegateClientId(id)}
+                    onClientLoaded={(client) => setClients((current) => [...current.filter((item) => item.id !== client.id), client])}
+                    placeholder="Search clients, or leave blank for an individual"
+                  />
                 )}
 
                 <input
@@ -3140,7 +2927,7 @@ export default function BookingDetailPage() {
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <p className="text-sm font-semibold text-slate-950">
-                            {delegate.full_name}
+                            {delegate.full_name}{delegate.is_unnamed && <span className="ml-2 text-xs font-normal text-amber-800">Awaiting details</span>}
                           </p>
 
                           {eligible ? (
@@ -3211,9 +2998,7 @@ export default function BookingDetailPage() {
                                 ['passed', 'Passed'],
                                 ['failed', 'Failed'],
                               ].map(([value, label]) => {
-                                const disabled =
-                                  delegate.attendance_status === 'absent' &&
-                                  value === 'passed'
+                                const disabled = delegate.attendance_status === 'absent' && value === 'passed'
 
                                 return (
                                   <button
@@ -3281,9 +3066,7 @@ export default function BookingDetailPage() {
 
                 <p className="text-xs text-slate-500 mt-1">
                   Template: <span className="font-medium text-slate-800">{selectedTemplate?.name || 'No template found'}</span>
-                  {selectedTemplate?.validity_years !== undefined
-                    ? ` · Validity: ${selectedTemplate.validity_years} year${Number(selectedTemplate.validity_years) === 1 ? '' : 's'}`
-                    : ''}
+                  {` · Validity: ${certificateValidityYears(findBookingCourse(booking, courseTemplates), selectedTemplate)} years (course settings)`}
                 </p>
               </div>
 
@@ -3356,7 +3139,7 @@ export default function BookingDetailPage() {
                   value={certificateIssueDate}
                   onChange={(e) => {
                     setCertificateIssueDate(e.target.value)
-                    setCertificateExpiryDate(getDefaultExpiryDate(e.target.value))
+                    if (!certificateExpiryOverridden.current && e.target.value) setCertificateExpiryDate(getDefaultExpiryDate(e.target.value))
                   }}
                 />
               </div>
@@ -3370,7 +3153,7 @@ export default function BookingDetailPage() {
                   className={`${inputClass} w-full mt-1`}
                   type="date"
                   value={certificateExpiryDate}
-                  onChange={(e) => setCertificateExpiryDate(e.target.value)}
+                  onChange={(e) => { certificateExpiryOverridden.current = true; setCertificateExpiryDate(e.target.value) }}
                 />
               </div>
 
@@ -3520,6 +3303,7 @@ export default function BookingDetailPage() {
           <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden">
             {delegates.map((delegate) => {
               const isEditingDelegate = editingDelegateId === delegate.id
+              if (delegate.is_unnamed) return <UnnamedPlaceCard key={delegate.id} place={delegate} invoiceNumber={delegate.invoice_id ? invoices.find((invoice)=>invoice.id===delegate.invoice_id)?.invoice_number : undefined} organisationId={profile.organisation_id} isPublic={isPublicBooking()} onSaved={() => void load()} invoiceSelected={selectedInvoiceDelegateIds.includes(delegate.id)} onToggleInvoice={() => toggleInvoiceDelegateSelection(delegate.id)} onPriceChange={(value) => updatePublicDelegatePrice(delegate.id,value)} />
               const certificate = getCertificateForDelegate(delegate)
               const isSelected = selectedDelegateIds.includes(delegate.id)
               const isSelectedForInvoice = selectedInvoiceDelegateIds.includes(delegate.id)
@@ -3554,6 +3338,7 @@ export default function BookingDetailPage() {
                                 {getDelegateClientDisplay(delegate)}
                               </span>
                             )}
+                            {delegate.source_registration_id && <span className="text-xs text-slate-500">Original registration {delegate.source_registration_id}</span>}
 
                             {certificate ? (
                               <span className="border bg-emerald-50 text-emerald-700 border-emerald-100 px-2 py-1 rounded-md text-xs font-medium">
