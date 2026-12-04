@@ -26,10 +26,10 @@ export default function ClientPicker({ clients, value, onChange, inputClass, pla
   useEffect(() => { if (selected) setQuery(label(selected)); else if (!value) setQuery('') }, [selected, value])
   useEffect(() => {
     if (!open) return
-    const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) setOpen(false) }
+    const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) { setOpen(false); setQuery(selected ? label(selected) : '') } }
     document.addEventListener('pointerdown', outside)
     return () => document.removeEventListener('pointerdown', outside)
-  }, [open])
+  }, [open, selected])
   useEffect(() => {
     if (!organisationId || !value || selected) return
     let current = true
@@ -57,7 +57,7 @@ export default function ClientPicker({ clients, value, onChange, inputClass, pla
     <div className="flex gap-2">
       <input className={`${inputClass} min-w-0 flex-1`} role="combobox" aria-label={placeholder} aria-expanded={open} aria-controls={listId} aria-autocomplete="list" placeholder={placeholder} value={query} disabled={disabled}
         onFocus={() => { setOpen(true); if (value) setQuery('') }}
-        onChange={(event) => { if (value) onChange(''); setQuery(event.target.value); setOpen(true) }}
+        onChange={(event) => { setQuery(event.target.value); setOpen(true) }}
         onKeyDown={(event) => {
           if (event.key === 'Escape') setOpen(false)
           if (event.key === 'ArrowDown') { event.preventDefault(); setOpen(true); setActiveIndex(Math.min(matches.length - 1, activeIndex + 1)) }

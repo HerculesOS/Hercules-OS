@@ -7,6 +7,8 @@ import { supabase } from '@/lib/supabaseClient'
 import { getOrCreateAccount } from '@/lib/account'
 import { getComputedBookingStatus } from '@/lib/bookingStatus'
 import { getComputedCertificateStatus } from '@/lib/certificateStatus'
+import { validateOptionalDelegateEmail } from '@/lib/delegateEmailEditing'
+import ClientPicker from '../../bookings/ClientPicker'
 
 export default function DelegateProfilePage() {
   const params = useParams()
@@ -14,7 +16,6 @@ export default function DelegateProfilePage() {
   const [profile, setProfile] = useState<any>(null)
   const [delegate, setDelegate] = useState<any>(null)
   const [client, setClient] = useState<any>(null)
-  const [clients, setClients] = useState<any[]>([])
   const [bookingLinks, setBookingLinks] = useState<any[]>([])
   const [linkedBookings, setLinkedBookings] = useState<any[]>([])
   const [allClientBookings, setAllClientBookings] = useState<any[]>([])
@@ -70,12 +71,6 @@ export default function DelegateProfilePage() {
       return
     }
 
-    const { data: clientsData } = await supabase
-      .from('clients')
-      .select('*')
-      .eq('organisation_id', currentProfile.organisation_id)
-      .order('company', { ascending: true })
-
     let clientData = null
 
     if (delegateData.client_id) {
@@ -127,7 +122,6 @@ export default function DelegateProfilePage() {
 
     setDelegate(delegateData)
     setClient(clientData)
-    setClients(clientsData || [])
     setAllClientBookings(allBookingsData || [])
     setBookingLinks(bookingLinksData || [])
     setLinkedBookings(linkedBookingsData)
@@ -165,8 +159,14 @@ export default function DelegateProfilePage() {
   }
 
   const saveDelegate = async () => {
-    if (!editClientId || !editFullName) {
-      alert('Client and delegate name are required')
+    if (!editFullName.trim()) {
+      alert('Delegate name is required')
+      return
+    }
+
+    const email = validateOptionalDelegateEmail(editEmail)
+    if (email.error) {
+      alert(email.error)
       return
     }
 
@@ -175,13 +175,14 @@ export default function DelegateProfilePage() {
     const { error } = await supabase
       .from('delegates')
       .update({
-        client_id: editClientId,
-        full_name: editFullName,
-        email: editEmail || null,
+        client_id: editClientId || null,
+        full_name: editFullName.trim(),
+        email: email.value,
         phone: editPhone || null,
         notes: editNotes || null,
       })
       .eq('id', delegate.id)
+      .eq('organisation_id', profile.organisation_id)
 
     setSaving(false)
 
@@ -466,19 +467,17 @@ export default function DelegateProfilePage() {
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <select
-                className={`${inputClass} md:col-span-2`}
-                value={editClientId}
-                onChange={(e) => setEditClientId(e.target.value)}
-              >
-                <option value="">Select client / company</option>
-
-                {clients.map((client) => (
-                  <option key={client.id} value={client.id}>
-                    {client.company} - {client.name}
-                  </option>
-                ))}
-              </select>
+              <div className="md:col-span-2">
+                <label className="mb-1 block text-xs text-slate-500">Client / company (optional)</label>
+                <ClientPicker
+                  clients={client ? [client] : []}
+                  value={editClientId}
+                  onChange={setEditClientId}
+                  organisationId={profile.organisation_id}
+                  inputClass={inputClass}
+                  disabled={saving}
+                />
+              </div>
 
               <input
                 className={inputClass}
