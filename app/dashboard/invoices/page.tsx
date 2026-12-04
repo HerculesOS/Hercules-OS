@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { supabase } from '@/lib/supabaseClient'
 import { authenticatedFetch } from '@/lib/authenticatedFetch'
@@ -22,6 +22,7 @@ import { generateInvoicePdf } from '@/lib/invoicePdf'
 import { validEmail } from '@/lib/emailSecurity'
 import HistoricalInvoices from './HistoricalInvoices'
 import { bookingPlaceRows } from '@/lib/bookingPlaces'
+import { initialInvoiceView, type InvoiceView } from '@/lib/invoiceViews'
 
 const INVOICES_PAGE_SIZE = 50
 
@@ -48,6 +49,9 @@ export default function InvoicesPage() {
   const [loading, setLoading] = useState(true)
   const [currentPage, setCurrentPage] = useState(1)
   const [totalInvoices, setTotalInvoices] = useState(0)
+  const [historicalCount, setHistoricalCount] = useState<number | null>(null)
+  const [invoiceView, setInvoiceView] = useState<InvoiceView>('operational')
+  const initialViewChosen = useRef(false)
   const [matchingInvoices, setMatchingInvoices] = useState(0)
   const [outstandingInvoicesCount, setOutstandingInvoicesCount] = useState(0)
   const [overdueInvoicesCount, setOverdueInvoicesCount] = useState(0)
@@ -399,6 +403,11 @@ export default function InvoicesPage() {
       .select('id', { count: 'exact', head: true })
       .eq('organisation_id', profile.organisation_id)
 
+    const { count: historyCount } = await supabase
+      .from('historical_invoices')
+      .select('id', { count: 'exact', head: true })
+      .eq('organisation_id', profile.organisation_id)
+
     const { count: outstandingCount } = await supabase
       .from('invoices')
       .select('id', { count: 'exact', head: true })
@@ -525,6 +534,13 @@ export default function InvoicesPage() {
     setInvoices(invoicesData || [])
     setMatchingInvoices(invoicesCount || 0)
     setTotalInvoices(allCount || 0)
+    setHistoricalCount(historyCount)
+    if (!initialViewChosen.current) {
+      const parameters = new URLSearchParams(window.location.search)
+      setInvoiceView(initialInvoiceView(allCount, historyCount,
+        ['bookingId', 'search', 'status'].some(key => Boolean(parameters.get(key)))))
+      initialViewChosen.current = true
+    }
     setOutstandingInvoicesCount(outstandingCount || 0)
     setOverdueInvoicesCount(overdueCount || 0)
     setSecuredInvoicesCount(securedCount || 0)
@@ -1222,15 +1238,36 @@ export default function InvoicesPage() {
 
   return (
     <div>
+      <div role="tablist" aria-label="Invoice source" className="mb-6 flex gap-1 border-b border-slate-200">
+        {(['operational', 'historical'] as const).map(view => (
+          <button key={view} type="button" role="tab" id={`${view}-invoice-tab`}
+            aria-selected={invoiceView === view} aria-controls={`${view}-invoice-panel`}
+            tabIndex={invoiceView === view ? 0 : -1}
+            className={`border-b-2 px-4 py-3 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-slate-400 ${invoiceView === view ? 'border-slate-700 text-slate-950' : 'border-transparent text-slate-500 hover:text-slate-800'}`}
+            onClick={() => { initialViewChosen.current = true; setInvoiceView(view) }}
+            onKeyDown={event => {
+              if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+              event.preventDefault()
+              const next = event.key === 'Home' ? 'operational' : event.key === 'End' ? 'historical' : view === 'operational' ? 'historical' : 'operational'
+              initialViewChosen.current = true
+              setInvoiceView(next)
+              document.getElementById(`${next}-invoice-tab`)?.focus()
+            }}>
+            {view === 'operational' ? `Operational (${totalInvoices})` : `Historical (${historicalCount ?? '...'})`}
+          </button>
+        ))}
+      </div>
+      <section role="tabpanel" id="operational-invoice-panel" aria-labelledby="operational-invoice-tab" hidden={invoiceView !== 'operational'}>
+      <p className="mb-3 text-xs font-medium text-slate-500">Operational financial summary</p>
       <div className="grid grid-cols-1 md:grid-cols-5 gap-4 mb-4">
         <StatCard
           label="Visible value"
           value={`£${pageInvoiceValue.toFixed(2)}`}
-          detail="Current page"
+          detail="Operational invoices on this page"
         />
 
         <StatCard
-          label="Invoices"
+          label="Operational invoices"
           value={totalInvoices}
           detail="Total records"
         />
@@ -1989,7 +2026,10 @@ export default function InvoicesPage() {
           )}
         </div>
       </div>
-      <HistoricalInvoices />
+      </section>
+      <section role="tabpanel" id="historical-invoice-panel" aria-labelledby="historical-invoice-tab" hidden={invoiceView !== 'historical'}>
+        <HistoricalInvoices active={invoiceView === 'historical'} organisationId={organisationId} settings={organisation} />
+      </section>
     </div>
   )
 }
